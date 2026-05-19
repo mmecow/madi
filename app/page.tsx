@@ -212,7 +212,8 @@ function TranslateTab({ history, setHistory, pendingLoad, setPendingLoad, custom
 Input:"${inputText}" To:${targetLang} Tone:${to?.label} ${srcHint}
 ROM=pronunciation of target-lang text written in input-lang script.
 rp rules (STRICTLY follow): rp[].t=reply in target lang, rp[].r=how to READ rp[].t written in input-lang script, rp[].m=meaning of rp[].t in input lang.
-{"dl":"<lang in Korean>","dlc":"<ISO>","t":"<translation>","r":"<ROM of translation>","rp":[{"t":"<reply in target lang>","r":"<how to read reply in input-lang script>","m":"<reply meaning in input lang>"},{"t":"<reply in target lang>","r":"<how to read reply in input-lang script>","m":"<reply meaning in input lang>"},{"t":"<reply in target lang>","r":"<how to read reply in input-lang script>","m":"<reply meaning in input lang>"}],"v":[{"w":"<word>","m":"<meaning>","r":"<rom>"},{"w":"","m":"","r":""},{"w":"","m":"","r":""},{"w":"","m":"","r":""}]}`;
+v rules (STRICTLY follow): v[].w=word in target lang, v[].r=how to READ v[].w written in input-lang script, v[].m=meaning of v[].w in input lang.
+{"dl":"<lang in Korean>","dlc":"<ISO>","t":"<translation>","r":"<ROM of translation>","rp":[{"t":"<reply in target lang>","r":"<how to read reply in input-lang script>","m":"<reply meaning in input lang>"},{"t":"<reply in target lang>","r":"<how to read reply in input-lang script>","m":"<reply meaning in input lang>"},{"t":"<reply in target lang>","r":"<how to read reply in input-lang script>","m":"<reply meaning in input lang>"}],"v":[{"w":"<word in target lang>","r":"<how to read word in input-lang script>","m":"<word meaning in input lang>"},{"w":"","r":"","m":""},{"w":"","r":"","m":""},{"w":"","r":"","m":""}]}`;
     try {
       const raw = await callAPI(prompt);
       const p = JSON.parse(raw.replace(/```json|```/g, "").trim());
