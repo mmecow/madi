@@ -1,81 +1,124 @@
 import { NextRequest, NextResponse } from "next/server";
+import { passcodeOk } from "@/lib/passcode";
 
-const GEMINI_API_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-lite:generateContent";
+// 환경변수 (Vercel → Settings → Environment Variables)
+//   GEMINI_API_KEY  필수
+//   APP_PASSCODE    선택. 정하면 비밀번호 잠금이 켜져요
+//   GEMINI_MODEL    선택. 아래 기본 모델 대신 먼저 쓸 모델 이름 (예: gemini-3.5-flash)
 
-// ─── Rate limiter: 5 requests per IP per minute ───────────────────
-const RATE_LIMIT = 5;
-const WINDOW_MS  = 60 * 1000; // 1 minute
+// 앞에서부터 시도하고, 모델이 없어졌거나(404) 그 모델의 무료 한도를 다 쓰면(429) 다음 모델로 넘어가요.
+// 모두 Gemini API 무료 티어가 있는 모델이에요 (2026년 12월 가격 페이지 기준).
+const DEFAULT_MODELS = ["gemini-2.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"];
 
+const MAX_PROMPT_CHARS = 12000;
+const MAX_TOKENS_CAP = 4000;
+const THINKING_HEADROOM = 2048; // Gemini 3 모델은 생각(thinking) 토큰도 출력 한도에 포함돼요
+
+// ─── Rate limiter: IP당 1분에 20번 (서버 인스턴스별, 대략적인 보호) ───
+const RATE_LIMIT = 20;
+const WINDOW_MS = 60 * 1000;
 const ipMap = new Map<string, { count: number; resetAt: number }>();
 
-function checkRateLimit(ip: string): { allowed: boolean; remaining: number; resetIn: number } {
+function checkRateLimit(ip: string) {
   const now = Date.now();
   const entry = ipMap.get(ip);
-
   if (!entry || now > entry.resetAt) {
-    // New window
     ipMap.set(ip, { count: 1, resetAt: now + WINDOW_MS });
-    return { allowed: true, remaining: RATE_LIMIT - 1, resetIn: WINDOW_MS };
+    return { allowed: true, resetIn: WINDOW_MS };
   }
-
-  if (entry.count >= RATE_LIMIT) {
-    return { allowed: false, remaining: 0, resetIn: entry.resetAt - now };
-  }
-
+  if (entry.count >= RATE_LIMIT) return { allowed: false, resetIn: entry.resetAt - now };
   entry.count++;
-  return { allowed: true, remaining: RATE_LIMIT - entry.count, resetIn: entry.resetAt - now };
+  return { allowed: true, resetIn: entry.resetAt - now };
+}
+
+const json = (body: unknown, status = 200) =>
+  NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
+
+async function callGemini(apiKey: string, model: string, prompt: string, maxTokens: number) {
+  const isGemini3 = model.startsWith("gemini-3");
+  const generationConfig: Record<string, unknown> = {
+    maxOutputTokens: maxTokens + (isGemini3 ? THINKING_HEADROOM : 0),
+    responseMimeType: "application/json", // 앱의 모든 요청은 JSON 응답을 기대해요
+    temperature: 0.4,
+  };
+  if (isGemini3) generationConfig.thinkingConfig = { thinkingLevel: "low" }; // 번역은 빠른 게 중요
+
+  const send = async (cfg: Record<string, unknown>) => {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: cfg }),
+      },
+    );
+    const data = await res.json().catch(() => null);
+    return { res, data };
+  };
+
+  let out = await send(generationConfig);
+  // 이 모델이 thinking 설정을 모르면 설정 없이 한 번 더
+  if (out.res.status === 400 && /thinking/i.test(out.data?.error?.message || "") && generationConfig.thinkingConfig) {
+    const { thinkingConfig, ...rest } = generationConfig;
+    out = await send(rest);
+  }
+  return out;
 }
 
 export async function POST(req: NextRequest) {
+  if (!passcodeOk(req)) return json({ error: "비밀번호가 맞지 않아요." }, 401);
+
   const apiKey = process.env.GEMINI_API_KEY;
-  if (!apiKey) {
-    return NextResponse.json({ error: "API key not configured" }, { status: 500 });
-  }
+  if (!apiKey) return json({ error: "서버에 GEMINI_API_KEY가 설정되지 않았어요." }, 500);
 
-  // Get IP from header (Vercel sets x-forwarded-for)
   const ip = req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || "unknown";
-  const { allowed, remaining, resetIn } = checkRateLimit(ip);
-
+  const { allowed, resetIn } = checkRateLimit(ip);
   if (!allowed) {
     const seconds = Math.ceil(resetIn / 1000);
     return NextResponse.json(
-      { error: `Too many requests. Please wait ${seconds}s and try again.` },
-      {
-        status: 429,
-        headers: {
-          "X-RateLimit-Limit": String(RATE_LIMIT),
-          "X-RateLimit-Remaining": "0",
-          "Retry-After": String(seconds),
-        },
-      }
+      { error: `요청이 너무 많아요. ${seconds}초 뒤에 다시 시도해주세요.` },
+      { status: 429, headers: { "Retry-After": String(seconds) } },
     );
   }
 
+  let body: any;
+  try { body = await req.json(); } catch { return json({ error: "잘못된 요청이에요." }, 400); }
+  const prompt = typeof body?.prompt === "string" ? body.prompt : "";
+  if (!prompt.trim()) return json({ error: "번역할 내용이 없어요." }, 400);
+  if (prompt.length > MAX_PROMPT_CHARS) return json({ error: "문장이 너무 길어요. 나눠서 시도해주세요." }, 413);
+  const maxTokens = Math.min(Math.max(parseInt(body?.max_tokens, 10) || 1500, 100), MAX_TOKENS_CAP);
+
+  const preferred = process.env.GEMINI_MODEL?.trim();
+  const models = preferred ? [preferred, ...DEFAULT_MODELS.filter(m => m !== preferred)] : DEFAULT_MODELS;
+  let lastError = { error: "사용 가능한 모델을 찾지 못했어요.", status: 502 };
+
   try {
-    const { prompt, max_tokens = 900 } = await req.json();
+    for (const model of models) {
+      const { res, data } = await callGemini(apiKey, model, prompt, maxTokens);
 
-    const response = await fetch(`${GEMINI_API_URL}?key=${apiKey}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: {
-          maxOutputTokens: max_tokens,
-          temperature: 0.3,
-        },
-      }),
-    });
+      if (res.status === 404) { lastError = { error: `모델을 사용할 수 없어요 (${model})`, status: 502 }; continue; }
+      if (res.status === 429) { lastError = { error: "오늘 무료 사용량을 다 썼거나 요청이 너무 많아요. 잠시 후 다시 시도해주세요.", status: 429 }; continue; }
+      if (res.status === 400 && /api key/i.test(data?.error?.message || "")) {
+        return json({ error: "Gemini API 키가 올바르지 않아요. Vercel 환경변수를 확인해주세요." }, 500);
+      }
+      if (!res.ok) {
+        return json({ error: `Gemini 오류 (HTTP ${res.status}) ${data?.error?.message || ""}`.trim() }, res.status >= 500 ? 503 : 502);
+      }
 
-    const data = await response.json();
-
-    if (!response.ok) {
-      return NextResponse.json({ error: data?.error?.message || "Gemini API error" }, { status: response.status });
+      const cand = data?.candidates?.[0];
+      if (!cand) {
+        const reason = data?.promptFeedback?.blockReason;
+        return json({ error: reason ? `Gemini가 이 내용을 처리하지 않았어요 (${reason}).` : "빈 응답이 왔어요. 다시 시도해주세요." }, 502);
+      }
+      const text = (cand.content?.parts || [])
+        .filter((p: any) => !p.thought && typeof p.text === "string")
+        .map((p: any) => p.text)
+        .join("");
+      return json({ text, truncated: cand.finishReason === "MAX_TOKENS", model });
     }
-
-    const text = data.candidates?.[0]?.content?.parts?.[0]?.text || "";
-    return NextResponse.json({ text });
-
-  } catch (e: any) {
-    return NextResponse.json({ error: e.message }, { status: 500 });
+  } catch {
+    return json({ error: "Gemini에 연결하지 못했어요. 잠시 후 다시 시도해주세요." }, 503);
   }
+
+  return json({ error: lastError.error }, lastError.status);
 }
