@@ -95,25 +95,25 @@ function Backdrop() {
 }
 
 // 마디 마스코트: 말풍선 친구
+// 마디 캐릭터: 동그란 강아지 (직접 그린 만화 선 스타일)
 function Mascot({ size = 64, className }) {
-  const id = useId().replace(/:/g, "");
+  const O = "#2b2340";
   return (
     <svg className={className} width={size} height={size} viewBox="0 0 64 64" aria-hidden style={{ display:"block", flexShrink:0 }}>
-      <defs>
-        <linearGradient id={`mg${id}`} x1="0" y1="0" x2="1" y2="1">
-          <stop offset="0" stopColor="#b6a7ff" />
-          <stop offset="1" stopColor="#ff9fc6" />
-        </linearGradient>
-      </defs>
-      <path d="M32 6c14.4 0 26 10 26 23S46.4 52 32 52c-2.6 0-5.1-.3-7.5-.9L13.5 57l2.6-10C10 42.6 6 36.2 6 29 6 16 17.6 6 32 6z" fill={`url(#mg${id})`} />
-      <ellipse cx="22" cy="15" rx="7" ry="3.4" fill="#fff" opacity=".28" transform="rotate(-18 22 15)" />
-      <circle cx="23.5" cy="28" r="3.3" fill="#2b2245" />
-      <circle cx="40.5" cy="28" r="3.3" fill="#2b2245" />
-      <circle cx="24.6" cy="26.8" r="1.1" fill="#fff" />
-      <circle cx="41.6" cy="26.8" r="1.1" fill="#fff" />
-      <ellipse cx="17.5" cy="34.5" rx="3.6" ry="2.1" fill="#ff6f9f" opacity=".45" />
-      <ellipse cx="46.5" cy="34.5" rx="3.6" ry="2.1" fill="#ff6f9f" opacity=".45" />
-      <path d="M28.5 34.5q3.5 3.6 7 0" stroke="#2b2245" strokeWidth="2.2" fill="none" strokeLinecap="round" />
+      <g stroke={O} strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+        <path d="M19 21 C10 19 3 27 3.5 38 C4 46 10 49 14 45 C17 42 17 36 18 31 Z" fill="#ffc6a6" />
+        <path d="M45 21 C54 19 61 27 60.5 38 C60 46 54 49 50 45 C47 42 47 36 46 31 Z" fill="#ffc6a6" />
+        <path d="M32 16 C46 16 54 25 54 36 C54 47 44 54 32 54 C20 54 10 47 10 36 C10 25 18 16 32 16 Z" fill="#fffdf8" />
+        <path d="M28 16.5 C28 12 31 10 34 11.5 C32 12.5 32 14.5 33.5 16.3" fill="none" />
+        <ellipse cx="25" cy="35" rx="2.1" ry="2.9" fill={O} stroke="none" />
+        <ellipse cx="39" cy="35" rx="2.1" ry="2.9" fill={O} stroke="none" />
+        <circle cx="25.7" cy="33.9" r=".8" fill="#fff" stroke="none" />
+        <circle cx="39.7" cy="33.9" r=".8" fill="#fff" stroke="none" />
+        <ellipse cx="32" cy="40.3" rx="2.6" ry="1.9" fill={O} stroke="none" />
+        <path d="M27.8 43.6 Q30 46 32 43.6 Q34 46 36.2 43.6" fill="none" strokeWidth="1.9" />
+        <ellipse cx="18.5" cy="41" rx="3.4" ry="2" fill="#ff9fc0" stroke="none" opacity=".7" />
+        <ellipse cx="45.5" cy="41" rx="3.4" ry="2" fill="#ff9fc0" stroke="none" opacity=".7" />
+      </g>
     </svg>
   );
 }
