@@ -1151,8 +1151,9 @@ const normalizeLines = (arr) => (Array.isArray(arr) ? arr : [])
 
 function ScriptTab({ enterSend }) {
   const [topic,       setTopic]       = useState("");
-  const [sourceLang,  setSourceLang]  = useState(() => { const v = loadPicks().scFrom; return okLang(v) ? v : (okLang(getUiLang()) ? getUiLang() : "en"); });
-  const [targetLang,  setTargetLang]  = useState(() => { const v = loadPicks().scTo; return okLang(v) ? v : (getUiLang() === "en" ? "ko" : "en"); });
+  // 번역 탭과 같은 기본값: 자동감지 → English (자동감지면 상황을 적은 언어로 뜻·발음을 보여줘요)
+  const [sourceLang,  setSourceLang]  = useState(() => { const v = loadPicks().scSrc; return okLang(v, true) ? v : "auto"; });
+  const [targetLang,  setTargetLang]  = useState(() => { const v = loadPicks().scTgt; return okLang(v) ? v : "en"; });
   // 생성 당시 언어를 함께 저장 → 이후 언어를 바꿔도 발음/이어보기가 꼬이지 않음
   const [script,      setScript]      = useState(null); // { title, lines, sourceLang, targetLang, topic }
   const [loading,     setLoading]     = useState(false);
@@ -1165,7 +1166,7 @@ function ScriptTab({ enterSend }) {
   const textareaRef = useRef(null);
   const scScrollRef = useRef(null);
   const lastTopicRef = useRef("");
-  useEffect(() => { savePicks({ scFrom: sourceLang, scTo: targetLang }); }, [sourceLang, targetLang]);
+  useEffect(() => { savePicks({ scSrc: sourceLang, scTgt: targetLang }); }, [sourceLang, targetLang]);
   useEffect(() => {
     const el = textareaRef.current; if (!el) return;
     autosize(el);
@@ -1177,19 +1178,25 @@ function ScriptTab({ enterSend }) {
     lastTopicRef.current = topicText;
     setLoading(true); setError(null); setMoreError(null); setScript(null);
     scScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+    const auto = sourceLang === "auto";
+    const L = auto ? "the learner's language" : langName(sourceLang);
     const prompt = `Write a realistic conversation script for this situation: ${JSON.stringify(topicText)}
-The conversation is in ${langName(targetLang)} (${targetLang}). The learner speaks ${langName(sourceLang)}.
+The conversation is in ${langName(targetLang)} (${targetLang}). ${auto
+      ? `The learner's language is the language the situation above is written in (detect it). If that is ${langName(targetLang)}, use ${langName(getUiLang())} as the learner's language.`
+      : `The learner speaks ${langName(sourceLang)}.`}
 - 6-8 lines, speakers "A" and "B" alternating, starting with "A".
 - "target" = the line in ${langName(targetLang)}.
-- "rom" = pronunciation of the line written in ${langName(sourceLang)} script.
-- "meaning" = translation of the line into ${langName(sourceLang)}.
-- "title" = short title in ${langName(sourceLang)}.
-Respond with ONLY JSON: {"title":"","lines":[{"speaker":"A","target":"","rom":"","meaning":""}]}`;
+- "rom" = pronunciation of the line written in ${L}'s script.
+- "meaning" = translation of the line into ${L}.
+- "title" = short title in ${L}.
+- "learner_lang" = ISO 639-1 code of ${L}.
+Respond with ONLY JSON: {"title":"","learner_lang":"","lines":[{"speaker":"A","target":"","rom":"","meaning":""}]}`;
     try {
       const p = await askJSON(prompt, 2000);
       const lines = normalizeLines(p.lines);
       if (!lines.length) throw new Error(t("err_empty"));
-      setScript({ title: p.title || topicText, lines, sourceLang, targetLang, topic: topicText });
+      const learner = auto ? (okLang(p.learner_lang) ? p.learner_lang : getUiLang()) : sourceLang;
+      setScript({ title: p.title || topicText, lines, sourceLang: learner, targetLang, topic: topicText });
       requestAnimationFrame(() => scScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" }));
     } catch (e) {
       setError(e.message || t("err_script"));
@@ -1233,8 +1240,12 @@ Respond with ONLY JSON: {"lines":[{"speaker":"${nextSpeaker}","target":"","rom":
     }
   };
 
-  const pickFrom = (c) => { if (c === targetLang) setTargetLang(sourceLang); setSourceLang(c); };
-  const pickTo = (c) => { if (c === sourceLang) setSourceLang(targetLang); setTargetLang(c); };
+  const pickFrom = (c) => { if (c === targetLang && okLang(sourceLang)) setTargetLang(sourceLang); setSourceLang(c); };
+  const pickTo = (c) => { if (c === sourceLang) setSourceLang(okLang(targetLang) ? targetLang : "auto"); setTargetLang(c); };
+  // 자동감지일 때는 마지막 대본에서 알아낸 내 언어로 바꿔요
+  const swapFrom = sourceLang === "auto" ? (script?.sourceLang || "") : sourceLang;
+  const canSwap = okLang(swapFrom) && swapFrom !== targetLang;
+  const swapLangs = () => { if (!canSwap) return; setSourceLang(targetLang); setTargetLang(swapFrom); };
 
   return (
     <div style={{ display:"flex", flexDirection:"column", height:"100%" }}>
@@ -1273,17 +1284,17 @@ Respond with ONLY JSON: {"lines":[{"speaker":"${nextSpeaker}","target":"","rom":
         <Notice message={notice} onClose={() => setNotice("")} />
         <LangBar
           from={sourceLang} to={targetLang} fromCaption={t("sheetMine")} toCaption={t("sheetPractice")}
-          onFrom={() => setSheet("from")} onTo={() => setSheet("to")}
+          onFrom={() => setSheet("from")} onTo={() => setSheet("to")} onSwap={swapLangs} canSwap={canSwap}
         />
         <Composer
           textareaRef={textareaRef} value={topic} setValue={setTopic} keys={keys}
           placeholder={t("scPh")} enterSend={enterSend}
           left={<span style={{ fontSize:12, color:C.textMuted, paddingLeft:6, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>🎬 A ↔ B</span>}
-          voice={voice} onMic={() => voice.start(sourceLang)}
+          voice={voice} onMic={() => voice.start(sourceLang === "auto" ? getUiLang() : sourceLang)}
           onSend={handleGenerate} sendLabel={t("make")} loading={loading}
         />
       </div>
-      {sheet === "from" && <LangSheet title={t("sheetMine")} value={sourceLang} onPick={pickFrom} onClose={() => setSheet(null)} />}
+      {sheet === "from" && <LangSheet title={t("sheetMine")} value={sourceLang} allowAuto onPick={pickFrom} onClose={() => setSheet(null)} />}
       {sheet === "to" && <LangSheet title={t("sheetPractice")} value={targetLang} onPick={pickTo} onClose={() => setSheet(null)} />}
     </div>
   );
