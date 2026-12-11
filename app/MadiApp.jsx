@@ -550,7 +550,19 @@ const smallBtn    = { padding:"7px 12px", borderRadius:999, border:`1px solid ${
 const sendBtn = (disabled) => ({ width:38, height:38, borderRadius:"50%", border:"none", background: disabled ? C.surface2 : GRAD, color: disabled ? C.textMuted : "#fff", cursor: disabled ? "not-allowed" : "pointer", display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0, boxShadow: disabled ? "none" : "0 6px 16px rgba(140,110,255,0.4)" });
 const dockStyle = { ...glass(28), borderRadius:28, margin:"0 10px 8px", padding:"10px" };
 const inputBox = { display:"flex", alignItems:"flex-end", gap:8, background:C.inset, borderRadius:22, border:`1px solid ${C.border}`, padding:"6px 6px 6px 14px" };
-const textareaStyle = { flex:1, background:"transparent", border:"none", outline:"none", color:C.text, fontSize:16, lineHeight:1.45, resize:"none", minHeight:24, maxHeight:120, overflowY:"auto", padding:"7px 0" };
+const textareaStyle = { flex:1, background:"transparent", border:"none", outline:"none", color:C.text, fontSize:16, lineHeight:1.45, resize:"none", minHeight:40, maxHeight:140, boxSizing:"border-box", overflowY:"auto", padding:"7px 0" };
+
+// 입력창 높이를 글에 맞춰요. 숨은 탭(display:none)에서는 높이를 0으로 재서 글이 잘리니 그때는 손대지 않아요.
+function autosize(el) {
+  if (!el) return;
+  el.style.height = "auto";
+  const h = el.scrollHeight;
+  if (!h) { el.style.height = ""; return; }
+  el.style.height = Math.min(h, 140) + "px";
+}
+// 휴대폰에서 보낸 뒤 키보드를 내려서 결과가 보이게 해요 (컴퓨터에서는 계속 입력할 수 있게 그대로)
+const isTouch = () => typeof window !== "undefined" && !!window.matchMedia?.("(pointer: coarse)").matches;
+function dismissKeyboard(el) { if (isTouch()) el?.blur(); }
 
 // 엔터로 보내기: 엔터 = 번역, Shift+엔터 = 줄바꿈 (설정에서 끄면 ⌘/Ctrl+엔터만)
 // 한글 조합 중 엔터는 키 이벤트로 처리하지 않고, 아래 onChange 쪽에서 줄바꿈이 들어오면 잡아요.
@@ -843,7 +855,7 @@ function Composer({ textareaRef, value, setValue, keys, placeholder, enterSend, 
         ref={textareaRef} value={value} onChange={e => keys.handleChange(e, setValue)}
         placeholder={placeholder} rows={1} enterKeyHint={enterSend ? "send" : "enter"}
         style={{ ...textareaStyle, width:"100%", display:"block", padding:"9px 8px 6px", boxSizing:"border-box" }}
-        onKeyDown={keys.onKeyDown} onKeyUp={keys.onKeyUp}
+        onKeyDown={keys.onKeyDown} onKeyUp={keys.onKeyUp} onFocus={e => autosize(e.target)}
       />
       <div style={{ display:"flex", alignItems:"center", gap:6 }}>
         <div style={{ flex:1, minWidth:0, display:"flex" }}>{left}</div>
@@ -891,18 +903,14 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
   const textareaRef  = useRef(null);
   const scrollRef    = useRef(null);
   const lastReqRef   = useRef(null);
+  const resultRef    = useRef(null);
 
   const allTones = [...TONES, ...customTones];
   const curTone = allTones.find(x => x.id === tone) || TONES[0];
   useEffect(() => { if (!allTones.some(x => x.id === tone)) setTone("polite"); }, [customTones]); // eslint-disable-line
   useEffect(() => { savePicks({ trFrom: sourceLang, trTo: targetLang, tone }); }, [sourceLang, targetLang, tone]);
 
-  const resizeTextarea = () => {
-    const el = textareaRef.current; if (!el) return;
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 120) + "px";
-  };
-  useEffect(resizeTextarea, [inputText]);
+  useEffect(() => autosize(textareaRef.current), [inputText]);
 
   const voice = useVoiceInput(
     (said) => setInputText(prev => (prev ? prev + " " : "") + said),
@@ -955,6 +963,10 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
       };
       setResult(mapped);
       addToHistory(mapped);
+      requestAnimationFrame(() => {
+        scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+        resultRef.current?.focus({ preventScroll: true });
+      });
     } catch (e) {
       setError(e.message || t("err_translate"));
     } finally {
@@ -967,6 +979,7 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
     const text = (typeof override === "string" ? override : inputText).trim();
     if (!text || loading) return;
     setInputText("");
+    dismissKeyboard(textareaRef.current);
     runTranslate({ inputText: text, sourceLang, targetLang, tone });
   };
   const keys = useSubmitKeys(enterSend, handleTranslate);
@@ -1052,6 +1065,7 @@ Respond with ONLY JSON: {"translation":"<shorter ${langName(result.targetLang)} 
         )}
         {error && !loading && <ErrorBox message={error} onRetry={() => lastReqRef.current && runTranslate(lastReqRef.current)} />}
         {result && !loading && (
+          <div ref={resultRef} tabIndex={-1} aria-live="polite" style={{ outline:"none" }}>
           <ResultView
             r={result}
             actions={<>
@@ -1061,6 +1075,7 @@ Respond with ONLY JSON: {"translation":"<shorter ${langName(result.targetLang)} 
               <StarBtn active={isFav} onToggle={() => toggleFavorite(result)} />
             </>}
           />
+          </div>
         )}
       </div>
 
@@ -1128,11 +1143,12 @@ function ScriptTab({ enterSend }) {
   const [notice,      setNotice]      = useState("");
   const bottomRef = useRef(null);
   const textareaRef = useRef(null);
+  const scScrollRef = useRef(null);
   const lastTopicRef = useRef("");
   useEffect(() => { savePicks({ scFrom: sourceLang, scTo: targetLang }); }, [sourceLang, targetLang]);
   useEffect(() => {
     const el = textareaRef.current; if (!el) return;
-    el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 120) + "px";
+    autosize(el);
   }, [topic]);
 
   const voice = useVoiceInput((said) => setTopic(prev => (prev ? prev + " " : "") + said), setNotice);
@@ -1140,6 +1156,7 @@ function ScriptTab({ enterSend }) {
   const generate = async (topicText) => {
     lastTopicRef.current = topicText;
     setLoading(true); setError(null); setMoreError(null); setScript(null);
+    scScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
     const prompt = `Write a realistic conversation script for this situation: ${JSON.stringify(topicText)}
 The conversation is in ${langName(targetLang)} (${targetLang}). The learner speaks ${langName(sourceLang)}.
 - 6-8 lines, speakers "A" and "B" alternating, starting with "A".
@@ -1153,6 +1170,7 @@ Respond with ONLY JSON: {"title":"","lines":[{"speaker":"A","target":"","rom":""
       const lines = normalizeLines(p.lines);
       if (!lines.length) throw new Error(t("err_empty"));
       setScript({ title: p.title || topicText, lines, sourceLang, targetLang, topic: topicText });
+      requestAnimationFrame(() => scScrollRef.current?.scrollTo({ top: 0, behavior: "smooth" }));
     } catch (e) {
       setError(e.message || t("err_script"));
     } finally {
@@ -1164,6 +1182,7 @@ Respond with ONLY JSON: {"title":"","lines":[{"speaker":"A","target":"","rom":""
     const topicText = (typeof override === "string" ? override : topic).trim();
     if (!topicText || loading) return;
     setTopic("");
+    dismissKeyboard(textareaRef.current);
     generate(topicText);
   };
   const keys = useSubmitKeys(enterSend, handleGenerate);
@@ -1199,7 +1218,7 @@ Respond with ONLY JSON: {"lines":[{"speaker":"${nextSpeaker}","target":"","rom":
 
   return (
     <div style={{ display:"flex", flexDirection:"column", height:"100%" }}>
-      <div className="madi-scroll" style={{ flex:1, padding:"8px 14px 16px" }}>
+      <div ref={scScrollRef} className="madi-scroll" style={{ flex:1, padding:"8px 14px 16px" }}>
         {!script && !loading && !error && (
           <EmptyState title={t("scEmptyTitle")} sub={t("scEmptySub")} examples={t("scriptExamples")} onPick={(ex) => handleGenerate(ex)} />
         )}
