@@ -62,12 +62,12 @@ const glass = (px = 24) => ({ background:C.surface, border:`1px solid ${C.border
 
 // ─── SETTINGS (이 기기에만 저장) ─────────────────────────────────
 const SETTINGS_KEY = "madi_settings_v1";
-const DEFAULT_SETTINGS = { theme: "auto", enterSend: true, voice: "gemini", uiLang: "" };
+const DEFAULT_SETTINGS = { theme: "auto", enterSend: true, voice: "gemini", uiLang: "", rate: 1.15, geminiVoice: "Aoede", deviceVoices: {} };
 function loadSettings() {
   try { return { ...DEFAULT_SETTINGS, ...JSON.parse(window.localStorage.getItem(SETTINGS_KEY) || "{}") }; }
   catch (e) { return DEFAULT_SETTINGS; }
 }
-const prefs = { voice: "gemini" }; // speak() 가 읽는 현재 설정
+const prefs = { voice: "gemini", rate: 1.15, geminiVoice: "Aoede", deviceVoices: {} }; // speak() 가 읽는 현재 설정
 
 function useTheme(theme) {
   useEffect(() => {
@@ -349,7 +349,22 @@ if (typeof window !== "undefined" && window.speechSynthesis) {
 }
 const normLang = (l = "") => l.replace("_", "-").toLowerCase();
 
+// 설정에서 고를 수 있는 목소리
+const GEMINI_VOICES = [
+  { id: "Aoede", emoji: "🌸" }, { id: "Leda", emoji: "🎀" }, { id: "Zephyr", emoji: "☀️" }, { id: "Kore", emoji: "🎵" },
+  { id: "Puck", emoji: "😄" }, { id: "Charon", emoji: "📘" }, { id: "Fenrir", emoji: "⚡" }, { id: "Orus", emoji: "🌊" },
+];
+const SPEEDS = [0.9, 1, 1.15, 1.3, 1.5];
+const SAMPLE = {
+  ko: "안녕하세요, 저는 마디예요. 만나서 반가워요!", en: "Hi, I'm Madi. Nice to meet you!", ja: "こんにちは、マディです。よろしくね！",
+  zh: "你好，我是马迪。很高兴认识你！", es: "¡Hola, soy Madi! Encantada de conocerte.", fr: "Bonjour, je suis Madi. Ravie de te rencontrer !",
+  de: "Hallo, ich bin Madi. Schön, dich kennenzulernen!", th: "สวัสดี ฉันชื่อมาดี ยินดีที่ได้รู้จัก", vi: "Xin chào, mình là Madi. Rất vui được gặp bạn!",
+};
+const voicesFor = (lang) => (window.speechSynthesis?.getVoices() || []).filter(v => normLang(v.lang).startsWith(lang));
+
 function getBestVoice(lang) {
+  const chosen = prefs.deviceVoices?.[lang];
+  if (chosen) { const v = voicesFor(lang).find(x => x.voiceURI === chosen); if (v) return v; }
   if (voiceCache[lang]) return voiceCache[lang];
   const voices = window.speechSynthesis?.getVoices() || [];
   if (!voices.length) return null;
@@ -372,7 +387,7 @@ function speakDevice(text, lang, onEnd) {
   s.cancel();
   const u = new SpeechSynthesisUtterance(text);
   u.lang = LOCALES[lang] || lang;
-  u.rate = 0.92;
+  u.rate = prefs.rate || 1;
   // iOS는 탭한 순간에 바로 speak()를 불러야 소리가 나요. 음성 목록이 아직 없으면 기본 음성으로 바로 재생
   const v = getBestVoice(lang);
   if (v) u.voice = v;
@@ -409,12 +424,13 @@ function speak(text, lang, onState) {
   try { window.speechSynthesis?.cancel(); window.speechSynthesis?.speak(new SpeechSynthesisUtterance("")); } catch (e) {}
   onState?.("loading");
 
-  const key = `${lang}|${text}`;
+  const voiceId = prefs.geminiVoice || "Aoede";
+  const key = `${voiceId}|${lang}|${text}`;
   (async () => {
     try {
       let url = ttsCache.get(key);
       if (!url) {
-        const res = await fetch("/api/tts", { method: "POST", headers: authHeaders(), body: JSON.stringify({ text, lang }) });
+        const res = await fetch("/api/tts", { method: "POST", headers: authHeaders(), body: JSON.stringify({ text, lang, voice: voiceId }) });
         if (res.status === 429) ttsPausedUntil = Date.now() + 15 * 60 * 1000;
         if (res.status === 401) window.dispatchEvent(new Event("madi:passcode-required"));
         if (!res.ok) throw new Error(`tts ${res.status}`);
@@ -427,7 +443,11 @@ function speak(text, lang, onState) {
       }
       if (id !== speakSeq) return; // 그 사이 다른 걸 눌렀으면 무시
       a.onended = done; a.onerror = done;
+      const rate = prefs.rate || 1;
+      a.defaultPlaybackRate = rate;
       a.src = url;
+      a.playbackRate = rate;
+      a.preservesPitch = true; a.webkitPreservesPitch = true;
       await a.play();
       onState?.("playing");
     } catch (e) {
@@ -1395,6 +1415,73 @@ function SettingRow({ title, sub, children, column }) {
   );
 }
 
+function GeminiVoicePicker({ value, onChange, lang }) {
+  return (
+    <SettingRow title={t("geminiVoiceTitle")} sub={t("voicePick")} column>
+      <div style={{ display:"grid", gridTemplateColumns:"repeat(4, 1fr)", gap:6 }}>
+        {GEMINI_VOICES.map(v => {
+          const on = value === v.id;
+          return (
+            <button key={v.id} aria-pressed={on} onClick={() => { onChange(v.id); prefs.geminiVoice = v.id; speak(SAMPLE[lang] || SAMPLE.en, lang); }}
+              style={{ display:"flex", flexDirection:"column", alignItems:"center", gap:2, padding:"9px 2px", borderRadius:14, border:`1px solid ${on ? C.borderActive : C.border}`, background: on ? C.accentSoft : C.surface, color: on ? C.accentInk : C.text, fontSize:12, fontWeight: on ? 800 : 600, cursor:"pointer", minWidth:0 }}>
+              <span style={{ fontSize:18 }}>{v.emoji}</span>{v.id}
+            </button>
+          );
+        })}
+      </div>
+    </SettingRow>
+  );
+}
+
+function DeviceVoicePicker({ value, onChange }) {
+  const [lang, setLang] = useState(() => { const v = loadPicks().trTo; return okLang(v) ? v : "en"; });
+  const [, bump] = useState(0);
+  useEffect(() => {
+    const s = window.speechSynthesis; if (!s) return;
+    const on = () => bump(x => x + 1);
+    s.addEventListener?.("voiceschanged", on);
+    const tm = setTimeout(on, 300);
+    return () => { s.removeEventListener?.("voiceschanged", on); clearTimeout(tm); };
+  }, []);
+  const voices = typeof window !== "undefined" ? voicesFor(lang) : [];
+  const cur = value[lang] || "";
+  const choose = (uri) => {
+    const next = { ...value }; if (uri) next[lang] = uri; else delete next[lang];
+    onChange(next); prefs.deviceVoices = next;
+    speakDevice(SAMPLE[lang], lang);
+  };
+  const row = (uri, label, sub) => {
+    const on = cur === uri;
+    return (
+      <button key={uri || "auto"} aria-pressed={on} onClick={() => choose(uri)}
+        style={{ display:"flex", alignItems:"center", gap:8, width:"100%", padding:"9px 12px", borderRadius:14, border:`1px solid ${on ? C.borderActive : C.border}`, background: on ? C.accentSoft : C.surface, color: on ? C.accentInk : C.text, cursor:"pointer", textAlign:"left" }}>
+        <span style={{ flex:1, minWidth:0 }}>
+          <span style={{ display:"block", fontSize:14, fontWeight: on ? 800 : 600, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{label}</span>
+          {sub && <span style={{ display:"block", fontSize:11, color:C.textMuted }}>{sub}</span>}
+        </span>
+        {on && <Check size={16} strokeWidth={2.6} />}
+      </button>
+    );
+  };
+  return (
+    <SettingRow title={t("deviceVoiceTitle")} sub={t("voicePick")} column>
+      <div className="madi-noscrollbar" style={{ display:"flex", gap:6, overflowX:"auto", paddingBottom:2 }}>
+        {TARGET_LANGS.map(l => (
+          <button key={l.code} onClick={() => setLang(l.code)} aria-pressed={lang === l.code} title={langLabel(l.code)}
+            style={{ flexShrink:0, padding:"6px 10px", borderRadius:999, border:`1px solid ${lang === l.code ? C.borderActive : C.border}`, background: lang === l.code ? C.accentSoft : C.surface, color: lang === l.code ? C.accentInk : C.textSub, fontSize:13, fontWeight:700, cursor:"pointer", whiteSpace:"nowrap" }}>
+            {l.flag} {langLabel(l.code)}
+          </button>
+        ))}
+      </div>
+      <div style={{ display:"flex", flexDirection:"column", gap:6, maxHeight:240, overflowY:"auto" }}>
+        {voices.length
+          ? [row("", t("voiceAuto")), ...voices.map(v => row(v.voiceURI, v.name, v.lang + (v.localService === false ? " · online" : "")))]
+          : <div style={{ fontSize:12, color:C.textMuted, padding:"6px 2px" }}>{t("voiceNone")}</div>}
+      </div>
+    </SettingRow>
+  );
+}
+
 function SettingsSheet({ settings, setSettings, sync, onSyncNow, onClose }) {
   const set = (k) => (v) => setSettings(s => ({ ...s, [k]: v }));
   const syncKey = sync.status === "off" ? `sync_off_${sync.reason || "redis"}` : `sync_${sync.status}`;
@@ -1426,6 +1513,13 @@ function SettingsSheet({ settings, setSettings, sync, onSyncNow, onClose }) {
         <SettingRow title={t("voiceTitle")} sub={t("voiceSub")} column>
           <Segmented value={settings.voice} onChange={set("voice")} options={[{ id:"gemini", label:t("voiceGemini") }, { id:"device", label:t("voiceDevice") }]} />
         </SettingRow>
+        <SettingRow title={t("speedTitle")} column>
+          <Segmented value={Number(settings.rate) || 1.15} onChange={(v) => { set("rate")(v); prefs.rate = v; speak(SAMPLE[ui] || SAMPLE.en, ui); }}
+            options={SPEEDS.map(v => ({ id:v, label:`${v}×` }))} />
+        </SettingRow>
+        {settings.voice === "gemini"
+          ? <GeminiVoicePicker value={settings.geminiVoice || "Aoede"} onChange={set("geminiVoice")} lang={ui} />
+          : <DeviceVoicePicker value={settings.deviceVoices || {}} onChange={set("deviceVoices")} />}
         <SettingRow title={t("syncTitle")} sub={t(syncKey)}>
           {sync.status !== "off" && (
             <button onClick={onSyncNow} disabled={sync.status === "syncing"} style={{ ...smallBtn, color:C.accentInk, background:C.accentSoft, borderColor:C.borderActive }}>
@@ -1471,6 +1565,9 @@ export default function MadiApp() {
   useViewportFit();
   useTheme(settings.theme);
   prefs.voice = settings.voice;
+  prefs.rate = Number(settings.rate) || 1.15;
+  prefs.geminiVoice = settings.geminiVoice || "Aoede";
+  prefs.deviceVoices = settings.deviceVoices || {};
   // 앱 언어: 설정에서 고른 것, 없으면 기기 언어. 자식들이 그리기 전에 정해요
   const uiLang = UI_LANGS.includes(settings.uiLang) ? settings.uiLang : readSavedUiLang();
   setUiLang(uiLang);

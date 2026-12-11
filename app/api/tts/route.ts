@@ -8,6 +8,8 @@ export const dynamic = "force-dynamic";
 const TTS_MODELS = ["gemini-2.5-flash-preview-tts", "gemini-3.1-flash-tts-preview"];
 const VOICE = process.env.GEMINI_TTS_VOICE?.trim() || "Aoede"; // 밝고 또렷한 목소리
 const MAX_CHARS = 500;
+// 앱 설정에서 고를 수 있는 목소리 (Gemini 기본 제공 목소리 중 일부)
+const VOICES = ["Aoede", "Leda", "Zephyr", "Kore", "Puck", "Charon", "Fenrir", "Orus"];
 
 const err = (error: string, status: number) =>
   NextResponse.json({ error }, { status, headers: { "Cache-Control": "no-store" } });
@@ -38,6 +40,7 @@ export async function POST(req: NextRequest) {
 
   let body: any;
   try { body = await req.json(); } catch { return err("잘못된 요청이에요.", 400); }
+  const voice = VOICES.includes(body?.voice) ? body.voice : VOICE;
   const text = typeof body?.text === "string" ? body.text.trim() : "";
   if (!text) return err("읽을 내용이 없어요.", 400);
   if (text.length > MAX_CHARS) return err("문장이 너무 길어요.", 413);
@@ -53,7 +56,7 @@ export async function POST(req: NextRequest) {
           contents: [{ parts: [{ text: `Say clearly and naturally: ${text}` }] }],
           generationConfig: {
             responseModalities: ["AUDIO"],
-            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: VOICE } } },
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
           },
         }),
       });
