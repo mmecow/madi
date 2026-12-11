@@ -130,6 +130,18 @@ html[data-kb="1"] .madi-root {
   height: var(--app-h, 100%);
 }
 html[data-kb="1"] .madi-tabbar { display: none; }
+.madi-dock, .madi-tabbar { position: relative; z-index: 1; }
+/* iOS가 칠하는 아래 띠가 있을 때: 띠가 홈 표시줄 자리를 대신하니 탭바 아래 여백을 줄이고,
+   앱 아래쪽을 바탕색으로 자연스럽게 이어요 */
+html[data-shortvp="1"] .madi-tabbar { padding-bottom: 4px !important; }
+html[data-shortvp="1"] .madi-root::after {
+  content: "";
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  height: 56px;
+  background: linear-gradient(to bottom, transparent, var(--bg));
+  pointer-events: none;
+}
 html[data-kb="1"] .madi-dock { margin-bottom: 8px !important; }
 
 .madi-scrim {

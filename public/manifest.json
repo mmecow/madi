@@ -3,8 +3,8 @@
   "short_name": "마디",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#111112",
-  "theme_color": "#111112",
+  "background_color": "#f6f2ff",
+  "theme_color": "#f6f2ff",
   "orientation": "portrait",
   "lang": "ko",
   "icons": [

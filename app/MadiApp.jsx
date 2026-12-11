@@ -136,11 +136,17 @@ function useViewportFit() {
       const h = vv ? vv.height : window.innerHeight;
       const top = vv ? vv.offsetTop : 0;
       let full = Math.max(window.innerHeight, root.clientHeight, vv ? vv.height + vv.offsetTop : 0);
+      // iOS 26 이후 홈 화면 앱 버그: 화면 맨 아래 약 60pt 띠를 iOS가 직접 칠해서 웹 화면이 거기까지 닿지 않아요.
+      // 이때는 보이는 영역(innerHeight) 안에 앱을 다 넣어서 탭바가 잘리지 않게 해요.
+      let shortVp = false;
       if (standalone && isPhone) {
         const portrait = window.matchMedia?.("(orientation: portrait)").matches ?? window.innerHeight >= window.innerWidth;
         const long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height);
-        full = Math.max(full, portrait ? long : short);
+        const screenH = portrait ? long : short;
+        shortVp = window.innerHeight < screenH - 20;
+        full = shortVp ? window.innerHeight : Math.max(full, screenH);
       }
+      root.dataset.shortvp = shortVp ? "1" : "0";
       root.style.setProperty("--app-full", `${Math.round(full)}px`);
       root.style.setProperty("--app-h", `${Math.round(h)}px`);
       root.style.setProperty("--app-top", `${Math.round(top)}px`);
@@ -804,23 +810,20 @@ function ToneSheet({ tones, value, onPick, onAdd, onRemove, onClose }) {
 // 언어 고르기 줄: [🇰🇷 한국어 ▾] ⇄ [🇺🇸 English ▾]
 function LangButton({ code, caption, onClick }) {
   return (
-    <button onClick={onClick} aria-label={`${caption}: ${langLabel(code)}`} style={{ flex:1, minWidth:0, display:"flex", alignItems:"center", gap:8, padding:"6px 10px 6px 8px", borderRadius:18, border:`1px solid ${C.border}`, background:C.tag, color:C.text, cursor:"pointer", textAlign:"left" }}>
-      <span style={{ width:30, height:30, borderRadius:"50%", background:C.surface, display:"flex", alignItems:"center", justifyContent:"center", fontSize:18, flexShrink:0 }}>{langFlag(code)}</span>
-      <span style={{ flex:1, minWidth:0 }}>
-        <span style={{ display:"block", fontSize:10.5, fontWeight:700, color:C.textMuted, lineHeight:1.2 }}>{caption}</span>
-        <span style={{ display:"block", fontSize:14, fontWeight:700, lineHeight:1.3, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{langLabel(code)}</span>
-      </span>
-      <ChevronDown size={15} style={{ color:C.textMuted, flexShrink:0 }} />
+    <button onClick={onClick} aria-label={`${caption}: ${langLabel(code)}`} title={caption} style={{ flex:1, minWidth:0, height:44, display:"flex", alignItems:"center", gap:6, padding:"0 8px 0 10px", borderRadius:16, border:`1px solid ${C.border}`, background:C.tag, color:C.text, cursor:"pointer" }}>
+      <span style={{ fontSize:18, lineHeight:1, flexShrink:0 }}>{langFlag(code)}</span>
+      <span style={{ flex:1, minWidth:0, fontSize:14, fontWeight:700, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis", textAlign:"left" }}>{langLabel(code)}</span>
+      <ChevronDown size={14} style={{ color:C.textMuted, flexShrink:0 }} />
     </button>
   );
 }
 
 function LangBar({ from, to, fromCaption, toCaption, onFrom, onTo, onSwap, canSwap }) {
   return (
-    <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom:8 }}>
+    <div style={{ display:"flex", alignItems:"center", gap:4, marginBottom:8 }}>
       <LangButton code={from} caption={fromCaption} onClick={onFrom} />
       {onSwap ? (
-        <button onClick={onSwap} disabled={!canSwap} title={t("swap")} aria-label={t("swap")} style={{ width:34, height:34, borderRadius:"50%", border:`1px solid ${C.border}`, background: canSwap ? C.surface : "transparent", color: canSwap ? C.accentInk : C.textMuted, cursor: canSwap ? "pointer" : "default", display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0, padding:0, opacity: canSwap ? 1 : 0.5 }}>
+        <button onClick={onSwap} disabled={!canSwap} title={t("swap")} aria-label={t("swap")} style={{ width:30, height:30, borderRadius:"50%", border:`1px solid ${C.border}`, background: canSwap ? C.surface : "transparent", color: canSwap ? C.accentInk : C.textMuted, cursor: canSwap ? "pointer" : "default", display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0, padding:0, opacity: canSwap ? 1 : 0.5 }}>
           <ArrowLeftRight size={15} strokeWidth={2.2} />
         </button>
       ) : (
@@ -862,7 +865,7 @@ function Composer({ textareaRef, value, setValue, keys, placeholder, enterSend, 
 }
 
 // 마지막에 고른 언어·말투를 기억해요 (이 기기에만)
-const PICK_KEY = "madi_picks_v1";
+const PICK_KEY = "madi_picks_v2";
 function loadPicks() {
   try { return JSON.parse(localStorage.getItem(PICK_KEY) || "{}") || {}; } catch { return {}; }
 }
@@ -875,8 +878,7 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
   const [inputText,   setInputText]   = useState("");
   const [sourceLang,  setSourceLang]  = useState(() => { const v = loadPicks().trFrom; return okLang(v, true) ? v : "auto"; });
   const [targetLang,  setTargetLang]  = useState(() => {
-    const v = loadPicks().trTo; if (okLang(v)) return v;
-    return getUiLang() === "en" ? "ko" : "en";
+    const v = loadPicks().trTo; return okLang(v) ? v : "en";
   });
   const [tone,        setTone]        = useState(() => loadPicks().tone || "polite");
   const [result,      setResult]      = useState(null);
