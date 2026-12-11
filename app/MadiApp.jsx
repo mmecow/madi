@@ -413,22 +413,38 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
       ? "Detect the input language."
       : `Input language: ${langName(req.sourceLang)}.`;
 
-    const prompt = `You are a translator for the language-learning app "마디" used by Korean speakers.
+    const T = langName(req.targetLang);
+    const prompt = `You are a translator for the language-learning app "마디".
 ${srcLine}
-Translate the input into ${langName(req.targetLang)} (${req.targetLang}) using this tone/situation: "${toneLabel}".
+Target language: ${T} (${req.targetLang}). Tone/situation: "${toneLabel}".
 Input: ${JSON.stringify(req.inputText)}
 
-Rules:
-- "r" fields = pronunciation of the ${langName(req.targetLang)} text written in the INPUT language's script (e.g. Hangul for Korean input).
-- "m" fields = meaning written in the input language.
-- "dl" = detected input language name written in Korean (e.g. "한국어", "영어").
-- Give exactly 3 natural replies the other person might say, and 4 useful words/expressions from the translation.
-- Respond with ONLY one JSON object, no markdown, no explanation.
+Fill every field exactly as described:
+- "t": the input translated into ${T}.
+- "r": pronunciation of "t" written in the INPUT language's script (e.g. Hangul for Korean input).
+- "rp": exactly 3 natural replies the other person might say back after hearing "t". The other person speaks ${T}, so every "rp[].t" MUST be written in ${T}. "rp[].r" = its pronunciation in the input language's script. "rp[].m" = its meaning in the input language.
+- "v": exactly 4 useful words or expressions taken from "t" (so they are ${T}, never from the input). "v[].w" = the ${T} word or expression. "v[].r" = its pronunciation in the input language's script. "v[].m" = its meaning in the input language.
+- "dl": detected input language name written in Korean (e.g. "한국어", "영어"). "dlc": its ISO 639-1 code.
+Only the "r" and "m" fields use the input language. "t", "rp[].t" and "v[].w" are always ${T}.
+Respond with ONLY one JSON object, no markdown, no explanation.
 
-{"dl":"","dlc":"<ISO 639-1>","t":"<translation>","r":"","rp":[{"t":"","r":"","m":""}],"v":[{"w":"","r":"","m":""}]}`;
+{"dl":"","dlc":"","t":"<${T} translation>","r":"","rp":[{"t":"<reply in ${T}>","r":"","m":""}],"v":[{"w":"<${T} word from t>","r":"","m":""}]}`;
+
+    // 모델이 예상 답변·단어를 입력 언어(주로 한국어)로 잘못 쓰면 한 번 더 요청
+    const hasHangul = (x) => /[가-힣ㄱ-ㆎ]/.test(x || "");
+    const wrongLang = (p) => req.targetLang !== "ko" && (
+      hasHangul(p.t) ||
+      (p.rp || []).some(x => hasHangul(x?.t)) ||
+      (p.v  || []).some(x => hasHangul(x?.w))
+    );
 
     try {
-      const p = await askJSON(prompt, 1500);
+      let p = await askJSON(prompt, 1500);
+      if (wrongLang(p)) {
+        const retry = `IMPORTANT: your previous answer wrote Korean in "t", "rp[].t" or "v[].w". Those fields must be ${T} only.\n\n` + prompt;
+        const p2 = await askJSON(retry, 1500).catch(() => null);
+        if (p2?.t && !wrongLang(p2)) p = p2;
+      }
       if (!p.t) throw new Error("번역 결과가 비어 있어요.");
       const ts = Date.now();
       const mapped = {
