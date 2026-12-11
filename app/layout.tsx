@@ -12,8 +12,8 @@ export const metadata: Metadata = {
     title: "마디",
   },
   icons: {
-    icon: "/icon-192.png?v=2",
-    apple: "/apple-touch-icon.png?v=2",
+    icon: "/icon-192.png?v=3",
+    apple: "/apple-touch-icon.png?v=3",
   },
 };
 

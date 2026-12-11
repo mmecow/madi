@@ -98,6 +98,18 @@ function Backdrop() {
   );
 }
 
+// 마디 앱 로고: 그라데이션 위의 흰 "m" (홈 화면 아이콘과 같은 모양)
+function AppLogo({ size = 30 }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden style={{ flexShrink:0, borderRadius: size * 0.26, display:"block" }}>
+      <defs><linearGradient id="madiLogoG" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stopColor="#7b5cff"/><stop offset="1" stopColor="#ff6fae"/></linearGradient></defs>
+      <rect width="64" height="64" fill="url(#madiLogoG)"/>
+      <path d="M18 44 V30 a7 7 0 0 1 14 0 V44 M32 30 a7 7 0 0 1 14 0 V44" fill="none" stroke="#fff" strokeWidth="6.5" strokeLinecap="round" strokeLinejoin="round"/>
+      <circle cx="48" cy="18" r="4" fill="#fff"/>
+    </svg>
+  );
+}
+
 // 마디 마스코트: 말풍선 친구
 // 마디 캐릭터: 동그란 강아지 (직접 그린 만화 선 스타일)
 function Mascot({ size = 64, className }) {
@@ -1503,7 +1515,7 @@ function SettingsSheet({ settings, setSettings, sync, onSyncNow, onClose }) {
   const syncKey = sync.status === "off" ? `sync_off_${sync.reason || "redis"}` : `sync_${sync.status}`;
   const ui = getUiLang();
   return (
-    <Sheet title={<span style={{ display:"inline-flex", alignItems:"center", gap:8 }}><Mascot size={28} />{t("settings")}</span>} onClose={onClose}
+    <Sheet title={<span style={{ display:"inline-flex", alignItems:"center", gap:8 }}><AppLogo size={26} />{t("settings")}</span>} onClose={onClose}
       footer={<div style={{ fontSize:11, color:C.textMuted, textAlign:"center" }}>마디 MADI · {t("settingsFoot")}</div>}>
       <div style={{ padding:"0 6px" }}>
         <SettingRow title={t("uiLang")} column>
@@ -1744,7 +1756,7 @@ export default function MadiApp() {
 
       {/* 헤더: 흐림 효과 없이 (아이폰에서 글자가 번져 보이던 문제) */}
       <div style={{ display:"flex", alignItems:"center", gap:8, padding:"calc(env(safe-area-inset-top) + 10px) 14px 8px 16px", flexShrink:0 }}>
-        <Mascot size={30} />
+        <AppLogo size={30} />
         <span style={{ fontSize:22, fontWeight:800, letterSpacing:"-0.6px" }}>{uiLang === "ko" ? "마디" : "Madi"}</span>
         <div style={{ marginLeft:"auto", display:"flex", gap:8 }}>
           {history.length > 0 && (
