@@ -117,6 +117,12 @@ input::placeholder { color: var(--textMuted); }
   font-size: 14px;
   color: var(--text);
 }
+/* 홈 화면 앱에서는 화면 맨 아래까지 꽉 채워요 (아래 빈 띠 방지) */
+@media (display-mode: standalone) {
+  @supports (height: 100lvh) {
+    html:not([data-kb="1"]) .madi-root { min-height: 100lvh; }
+  }
+}
 /* 키보드가 열렸을 때만 보이는 영역 크기에 맞춰요 */
 html[data-kb="1"] .madi-root {
   bottom: auto;
