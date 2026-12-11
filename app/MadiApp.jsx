@@ -1,7 +1,9 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, useMemo, useId } from "react";
-import { Copy, Check, Volume2, Minimize2, Star, X, RotateCw, Mic, Square, ArrowUp, ArrowLeftRight, Plus, Clock, Languages, MessagesSquare, ChevronLeft, Trash2, Settings, RefreshCw } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Copy, Check, Volume2, Minimize2, Star, X, RotateCw, Mic, Square, ArrowUp, ArrowLeftRight, ArrowRight, Plus, Clock, Languages, MessagesSquare, ChevronLeft, ChevronDown, Trash2, Settings, RefreshCw } from "lucide-react";
+import { t, setUiLang, getUiLang, readSavedUiLang, langDisplayName, UI_LANGS } from "./i18n";
 
 // ─── CONSTANTS ───────────────────────────────────────────────────
 const LANGUAGES = [
@@ -23,16 +25,23 @@ const langFlag = (code) => LANGUAGES.find(l => l.code === code)?.flag || "";
 // 음성 인식/합성에는 "ko" 보다 "ko-KR" 같은 지역 코드가 훨씬 안정적
 const LOCALES = { ko:"ko-KR", en:"en-US", ja:"ja-JP", zh:"zh-CN", es:"es-ES", fr:"fr-FR", de:"de-DE", th:"th-TH", vi:"vi-VN" };
 
+// 말투: 화면 이름은 앱 언어로, 모델에게는 영어 설명으로 보내요
 const TONES = [
-  { id: "polite",    label: "공손하게" },
-  { id: "casual",    label: "친구에게" },
-  { id: "formal",    label: "격식체" },
-  { id: "message",   label: "친구메세지" },
-  { id: "groupchat", label: "그룹채팅" },
+  { id: "polite",    emoji: "🙇", prompt: "polite and respectful" },
+  { id: "casual",    emoji: "😊", prompt: "casual, talking to a friend" },
+  { id: "formal",    emoji: "👔", prompt: "formal" },
+  { id: "message",   emoji: "💬", prompt: "casual text message to a friend" },
+  { id: "groupchat", emoji: "👥", prompt: "casual group chat message" },
 ];
+const toneLabel = (tn) => tn ? (tn.label || t(`tone_${tn.id}`)) : "";
+const tonePrompt = (tn) => tn ? (tn.prompt || tn.label) : "polite and respectful";
+const autoLabel = () => t("auto");
+const langLabel = (code) => code === "auto" ? autoLabel() : (LANGUAGES.find(l => l.code === code)?.label || code);
 
-const EXAMPLES = ["이거 얼마예요?", "화장실이 어디예요?", "추천 메뉴 있어요?", "천천히 말해 주실래요?"];
-const SCRIPT_EXAMPLES = ["카페에서 주문하기", "호텔 체크인", "길 물어보기", "병원 접수하기"];
+const fmtDate = (item) => {
+  try { return new Date(item.timestamp).toLocaleString(getUiLang(), { month:"short", day:"numeric", hour:"2-digit", minute:"2-digit" }); }
+  catch (e) { return item.dateStr || ""; }
+};
 
 const HISTORY_LIMIT = 50; // 즐겨찾기는 이 제한과 별개로 항상 보존
 
@@ -53,7 +62,7 @@ const glass = (px = 24) => ({ background:C.surface, border:`1px solid ${C.border
 
 // ─── SETTINGS (이 기기에만 저장) ─────────────────────────────────
 const SETTINGS_KEY = "madi_settings_v1";
-const DEFAULT_SETTINGS = { theme: "auto", enterSend: true, voice: "gemini" };
+const DEFAULT_SETTINGS = { theme: "auto", enterSend: true, voice: "gemini", uiLang: "" };
 function loadSettings() {
   try { return { ...DEFAULT_SETTINGS, ...JSON.parse(window.localStorage.getItem(SETTINGS_KEY) || "{}") }; }
   catch (e) { return DEFAULT_SETTINGS; }
@@ -77,7 +86,7 @@ function useTheme(theme) {
 // 배경: 유리 효과가 보이도록 은은한 파스텔 번짐 (화면 밖까지 넉넉하게 덮어요)
 function Backdrop() {
   return (
-    <div aria-hidden style={{ position:"fixed", top:"-15vh", bottom:"-15vh", left:"-15vw", right:"-15vw", zIndex:0, overflow:"hidden", pointerEvents:"none", background:"var(--bg)" }}>
+    <div aria-hidden style={{ position:"fixed", top:"-15vh", height:"calc(var(--app-full, 100vh) + 30vh)", left:"-15vw", right:"-15vw", zIndex:0, overflow:"hidden", pointerEvents:"none", background:"var(--bg)" }}>
       <div style={{ position:"absolute", width:460, height:460, top:"6%", left:"-4%", borderRadius:"50%", background:"radial-gradient(circle, var(--blob1), transparent 65%)", filter:"blur(40px)" }} />
       <div style={{ position:"absolute", width:420, height:420, top:"40%", right:"-6%", borderRadius:"50%", background:"radial-gradient(circle, var(--blob2), transparent 65%)", filter:"blur(44px)" }} />
       <div style={{ position:"absolute", width:400, height:400, bottom:"4%", left:"14%", borderRadius:"50%", background:"radial-gradient(circle, var(--blob3), transparent 65%)", filter:"blur(50px)" }} />
@@ -109,15 +118,30 @@ function Mascot({ size = 64, className }) {
   );
 }
 
-// iOS에서 키보드가 열렸을 때만 보이는 영역(visualViewport)에 앱을 맞추고,
-// 키보드가 닫혀 있으면 화면 전체(top:0 ~ bottom:0)를 써요. 문서 스크롤은 항상 0으로.
+// 화면 높이 맞추기
+// 아이폰 홈 화면 앱(상태바 black-translucent)에서는 iOS가 화면 높이를 상태바만큼(약 60pt) 짧게 알려줘서
+// position:fixed; bottom:0 이나 100% 로 그리면 아래에 빈 띠가 생겨요. 그래서 홈 화면 앱에서는
+// 실제 화면 크기(screen)로 높이를 직접 정해요. 키보드가 열렸을 때만 보이는 영역(visualViewport)에 맞춰요.
 function useViewportFit() {
   useEffect(() => {
     const vv = window.visualViewport;
     const root = document.documentElement;
+    const isPhone = /iPhone|iPod/.test(navigator.userAgent);
+    const standalone = navigator.standalone === true ||
+      !!window.matchMedia?.("(display-mode: standalone)").matches ||
+      !!window.matchMedia?.("(display-mode: fullscreen)").matches;
+    root.dataset.standalone = standalone ? "1" : "0";
+
     const update = () => {
       const h = vv ? vv.height : window.innerHeight;
       const top = vv ? vv.offsetTop : 0;
+      let full = Math.max(window.innerHeight, root.clientHeight, vv ? vv.height + vv.offsetTop : 0);
+      if (standalone && isPhone) {
+        const portrait = window.matchMedia?.("(orientation: portrait)").matches ?? window.innerHeight >= window.innerWidth;
+        const long = Math.max(screen.width, screen.height), short = Math.min(screen.width, screen.height);
+        full = Math.max(full, portrait ? long : short);
+      }
+      root.style.setProperty("--app-full", `${Math.round(full)}px`);
       root.style.setProperty("--app-h", `${Math.round(h)}px`);
       root.style.setProperty("--app-top", `${Math.round(top)}px`);
       const ae = document.activeElement;
@@ -125,12 +149,13 @@ function useViewportFit() {
       root.dataset.kb = vv && typing && window.innerHeight - vv.height > 120 ? "1" : "0";
       if (window.scrollY) window.scrollTo(0, 0);
     };
-    const later = () => setTimeout(update, 60);
+    const later = () => { update(); setTimeout(update, 80); setTimeout(update, 400); };
     update();
     vv?.addEventListener("resize", update);
     vv?.addEventListener("scroll", update);
     window.addEventListener("resize", update);
     window.addEventListener("orientationchange", later);
+    window.addEventListener("pageshow", later);
     document.addEventListener("focusin", later);
     document.addEventListener("focusout", later);
     return () => {
@@ -138,6 +163,7 @@ function useViewportFit() {
       vv?.removeEventListener("scroll", update);
       window.removeEventListener("resize", update);
       window.removeEventListener("orientationchange", later);
+      window.removeEventListener("pageshow", later);
       document.removeEventListener("focusin", later);
       document.removeEventListener("focusout", later);
     };
@@ -173,12 +199,15 @@ const authHeaders = () => ({ "Content-Type": "application/json", "X-Madi-Passcod
 function friendlyError(status, msg = "") {
   if (status === 401) {
     window.dispatchEvent(new Event("madi:passcode-required"));
-    return "비밀번호가 필요해요.";
+    return t("err_passcode");
   }
-  if (status === 429) return msg || "오늘 무료 사용량을 다 썼거나 요청이 너무 많아요. 잠시 후 다시 시도해주세요.";
-  if (status === 529 || status === 503) return msg || "서버가 바빠요. 잠시 후 다시 시도해주세요.";
-  if (status === 413) return "문장이 너무 길어요. 나눠서 시도해주세요.";
-  return msg || `알 수 없는 오류 (HTTP ${status})`;
+  // 서버 메시지는 한국어라서, 앱 언어가 한국어일 때만 그대로 보여줘요
+  const useMsg = getUiLang() === "ko" && msg;
+  if (status === 429) return useMsg || t("err_quota");
+  if (status === 529 || status === 503) return useMsg || t("err_busy");
+  if (status === 413) return t("err_tooLong");
+  if (status === 500) return useMsg || t("err_server");
+  return useMsg || t("err_unknown", status);
 }
 const httpError = (status, msg) => Object.assign(new Error(friendlyError(status, msg)), { status });
 
@@ -190,8 +219,8 @@ async function callAPI(prompt, max_tokens = 1500, timeoutMs = 60000) {
     res = await fetch("/api/translate", { method: "POST", headers: authHeaders(), body: JSON.stringify({ prompt, max_tokens }), signal: ctrl.signal });
     data = await res.json().catch(() => null);
   } catch (e) {
-    if (e.name === "AbortError") throw new Error("응답이 너무 오래 걸려요. 다시 시도해주세요.");
-    throw new Error("네트워크 연결을 확인해주세요.");
+    if (e.name === "AbortError") throw new Error(t("err_timeout"));
+    throw new Error(t("err_network"));
   } finally {
     clearTimeout(timer);
   }
@@ -240,7 +269,7 @@ function parseJSON(text) {
   const cleaned = text.replace(/```(?:json)?/gi, "").trim();
   const start = cleaned.indexOf("{");
   const end = cleaned.lastIndexOf("}");
-  if (start === -1 || end <= start) throw new Error("응답 형식이 올바르지 않아요.");
+  if (start === -1 || end <= start) throw new Error(t("err_parse"));
   return JSON.parse(cleaned.slice(start, end + 1));
 }
 
@@ -251,7 +280,7 @@ async function askJSON(prompt, max_tokens = 1500) {
     const { text, truncated } = await callAPI(prompt, tokens);
     try { return parseJSON(text); }
     catch (e) {
-      if (attempt === 1) throw new Error(truncated ? "응답이 너무 길어서 잘렸어요. 문장을 나눠서 시도해주세요." : "응답을 해석하지 못했어요. 다시 시도해주세요.");
+      if (attempt === 1) throw new Error(truncated ? t("err_truncated") : t("err_parse"));
       if (truncated) tokens = Math.min(tokens * 2, 4000);
     }
   }
@@ -431,7 +460,7 @@ function CopyBtn({ text, size = 18 }) {
     setTimeout(() => setState("idle"), 1500);
   };
   return (
-    <button onClick={onClick} title={state === "fail" ? "복사 실패" : "복사"} aria-label="복사" style={{ ...iconBtnStyle, color: state === "ok" ? C.accent : state === "fail" ? C.danger : C.textMuted }}>
+    <button onClick={onClick} title={state === "fail" ? t("copyFail") : t("copy")} aria-label={t("copy")} style={{ ...iconBtnStyle, color: state === "ok" ? C.accent : state === "fail" ? C.danger : C.textMuted }}>
       {state === "ok" ? <Check size={size} strokeWidth={2.4} /> : state === "fail" ? <X size={size} /> : <Copy size={size} strokeWidth={1.7} />}
     </button>
   );
@@ -442,14 +471,14 @@ function PlayBtn({ text, lang, size = 18, big = false }) {
   const onClick = (e) => { e.stopPropagation(); speak(text, lang, setSt); };
   if (big) {
     return (
-      <button onClick={onClick} aria-label="듣기" style={{ display:"inline-flex", alignItems:"center", gap:6, padding:"8px 14px", borderRadius:999, border:"none", background:C.accentSoft, color:C.accentInk, fontSize:13, fontWeight:600, cursor:"pointer" }}>
+      <button onClick={onClick} aria-label={t("listen")} style={{ display:"inline-flex", alignItems:"center", gap:6, padding:"8px 14px", borderRadius:999, border:"none", background:C.accentSoft, color:C.accentInk, fontSize:13, fontWeight:600, cursor:"pointer" }}>
         {st === "loading" ? <Spinner size={13} color={C.accentInk} /> : <Volume2 size={16} strokeWidth={2} />}
-        {st === "playing" ? "재생 중" : "듣기"}
+        {st === "playing" ? t("playing") : t("listen")}
       </button>
     );
   }
   return (
-    <button onClick={onClick} title="듣기" aria-label="듣기" style={{ ...iconBtnStyle, color: st === "idle" ? C.textMuted : C.accent }}>
+    <button onClick={onClick} title={t("listen")} aria-label={t("listen")} style={{ ...iconBtnStyle, color: st === "idle" ? C.textMuted : C.accent }}>
       {st === "loading" ? <Spinner size={14} color={C.accent} /> : <Volume2 size={size} strokeWidth={1.7} />}
     </button>
   );
@@ -457,7 +486,7 @@ function PlayBtn({ text, lang, size = 18, big = false }) {
 
 function StarBtn({ active, onToggle }) {
   return (
-    <button onClick={onToggle} title={active ? "즐겨찾기 해제" : "즐겨찾기"} aria-label="즐겨찾기" style={{ ...iconBtnStyle, color: active ? C.star : C.textMuted }}>
+    <button onClick={onToggle} title={active ? t("unfavorite") : t("favorite")} aria-label={t("favorite")} style={{ ...iconBtnStyle, color: active ? C.star : C.textMuted }}>
       <Star size={18} strokeWidth={1.7} fill={active ? "currentColor" : "none"} />
     </button>
   );
@@ -476,7 +505,7 @@ function ErrorBox({ message, onRetry }) {
     <div className="madi-pop" style={{ background:C.dangerBg, border:`1px solid ${C.dangerBorder}`, borderRadius:20, padding:"12px 14px", display:"flex", alignItems:"center", gap:10 }}>
       <span style={{ fontSize:18 }}>🥲</span>
       <div style={{ color:C.danger, fontSize:13, flex:1, lineHeight:1.45 }}>{message}</div>
-      {onRetry && <button onClick={onRetry} style={{ ...smallBtn, color:C.text }}><RotateCw size={12} /> 다시</button>}
+      {onRetry && <button onClick={onRetry} style={{ ...smallBtn, color:C.text }}><RotateCw size={12} /> {t("retry")}</button>}
     </div>
   );
 }
@@ -486,7 +515,7 @@ function Notice({ message, onClose }) {
   return (
     <div className="madi-pop" style={{ background:C.surface2, border:`1px solid ${C.border}`, borderRadius:14, padding:"8px 10px 8px 12px", marginBottom:8, display:"flex", alignItems:"center", gap:8, fontSize:12, color:C.textSub }}>
       <span style={{ flex:1 }}>{message}</span>
-      <button onClick={onClose} aria-label="닫기" style={{ ...iconBtnStyle, width:22, height:22, color:C.textMuted }}><X size={14} /></button>
+      <button onClick={onClose} aria-label={t("close")} style={{ ...iconBtnStyle, width:22, height:22, color:C.textMuted }}><X size={14} /></button>
     </div>
   );
 }
@@ -551,9 +580,9 @@ function ResultView({ r, actions }) {
       <Card>
         <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom:10 }}>
           <span style={{ fontSize:12, fontWeight:700, color:C.accentInk, background:C.accentSoft, padding:"4px 10px", borderRadius:999 }}>
-            {langFlag(lang)} {TARGET_LANGS.find(l => l.code === lang)?.label || lang}
+            {langFlag(lang)} {langLabel(lang)}
           </span>
-          {r.detectedLang && <span style={{ fontSize:12, color:C.textMuted }}>{r.detectedLang}에서</span>}
+          {r.detectedLang && <span style={{ fontSize:12, color:C.textMuted }}>{t("from", r.detectedLang)}</span>}
         </div>
         <div style={{ fontSize:22, fontWeight:700, lineHeight:1.4, wordBreak:"break-word", letterSpacing:"-0.3px" }}>{r.translation}</div>
         {r.romanization && !same(r.romanization, r.translation) && <div style={{ fontSize:13, color:C.textSub, marginTop:6, lineHeight:1.45 }}>{r.romanization}</div>}
@@ -567,7 +596,7 @@ function ResultView({ r, actions }) {
 
       {r.replies?.length > 0 && (
         <Card>
-          <SectionLabel>💬 이렇게 답할 수 있어요</SectionLabel>
+          <SectionLabel>{t("repliesTitle")}</SectionLabel>
           <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
             {r.replies.map((rep, i) => (
               <div key={i} style={{ display:"flex", gap:8, alignItems:"flex-end" }}>
@@ -590,7 +619,7 @@ function ResultView({ r, actions }) {
 
       {r.vocabulary?.length > 0 && (
         <Card>
-          <SectionLabel>📌 단어 · 표현 <span style={{ fontWeight:500, color:C.textMuted }}>· 눌러서 듣기</span></SectionLabel>
+          <SectionLabel>{t("vocabTitle")} <span style={{ fontWeight:500, color:C.textMuted }}>· {t("vocabTap")}</span></SectionLabel>
           <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8 }}>
             {r.vocabulary.map((v, i) => (
               <button key={i} onClick={() => speak(v.word, lang)} style={{ background:C.inset, borderRadius:18, padding:"10px 12px", border:`1px solid ${C.border}`, textAlign:"left", cursor:"pointer", color:C.text }}>
@@ -613,25 +642,25 @@ function useVoiceInput(onText, onNotice) {
   const SR = typeof window !== "undefined" ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
 
   const start = (lang) => {
-    if (!SR) { onNotice("이 브라우저는 음성 입력을 지원하지 않아요."); return; }
+    if (!SR) { onNotice(t("voice_unsupported")); return; }
     try {
       const r = new SR();
-      r.lang = LOCALES[lang] || "ko-KR";
+      r.lang = LOCALES[lang] || navigator.language || "en-US";
       r.continuous = false; r.interimResults = false;
       r.onstart  = () => setListening(true);
       r.onresult = (e) => onText(e.results[0][0].transcript);
       r.onend    = () => setListening(false);
       r.onerror  = (e) => {
         setListening(false);
-        if (e.error === "not-allowed" || e.error === "service-not-allowed") onNotice("마이크 권한이 차단돼 있어요. 브라우저 설정에서 허용해주세요.");
-        else if (e.error === "no-speech") onNotice("음성이 들리지 않았어요. 다시 시도해주세요.");
-        else if (e.error !== "aborted") onNotice(`음성 입력 오류: ${e.error}`);
+        if (e.error === "not-allowed" || e.error === "service-not-allowed") onNotice(t("voice_blocked"));
+        else if (e.error === "no-speech") onNotice(t("voice_noSpeech"));
+        else if (e.error !== "aborted") onNotice(t("voice_error", e.error));
       };
       ref.current = r;
       r.start();
     } catch (e) {
       setListening(false);
-      onNotice("음성 입력을 시작할 수 없어요.");
+      onNotice(t("voice_cantStart"));
     }
   };
   const stop = () => { ref.current?.stop(); setListening(false); };
@@ -655,11 +684,11 @@ Return ONLY one JSON object (no markdown) with these keys, in this order:
 - "pronunciation": how to read "translation", written in the INPUT language's script (e.g. Hangul for Korean input).
 - "replies": exactly 3 natural things the other person might say back after hearing "translation". The other person speaks ${T}, so each "text" MUST be ${T}. Each item: {"text": reply in ${T}, "pronunciation": in the input language's script, "meaning": what the reply means, written in the INPUT language}.
 - "vocabulary": exactly 4 useful words or expressions taken from "translation" (so they are ${T}). Each item: {"word": the ${T} word, "pronunciation": in the input language's script, "meaning": its meaning written in the INPUT language}.
-- "detected_lang": the input language's name written in Korean (e.g. "한국어", "영어"). "detected_code": its ISO 639-1 code.
+- "detected_lang": the input language's name written in ${langName(getUiLang())} (e.g. "${langDisplayName("ko")}", "${langDisplayName("en")}"). "detected_code": its ISO 639-1 code.
 "text" and "word" are ${T}. "meaning" is never the same as "text"; it is the input-language explanation.
 
 Example for Korean input "이거 얼마예요?" with target English (shortened to 1 reply and 1 word):
-{"translation":"How much is this?","pronunciation":"하우 머치 이즈 디스?","replies":[{"text":"It's five dollars.","pronunciation":"잇츠 파이브 달러즈.","meaning":"5달러예요."}],"vocabulary":[{"word":"How much","pronunciation":"하우 머치","meaning":"얼마"}],"detected_lang":"한국어","detected_code":"ko"}`;
+{"translation":"How much is this?","pronunciation":"하우 머치 이즈 디스?","replies":[{"text":"It's five dollars.","pronunciation":"잇츠 파이브 달러즈.","meaning":"5달러예요."}],"vocabulary":[{"word":"How much","pronunciation":"하우 머치","meaning":"얼마"}],"detected_lang":"${langDisplayName("ko")}","detected_code":"ko"}`;
 }
 
 function mapTranslation(p) {
@@ -679,24 +708,192 @@ function MyBubble({ text }) {
   );
 }
 
+// ─── BOTTOM SHEET (언어·말투 고르기, 설정 공용) ───────────────────
+// 앱 전체(.madi-root) 위에 띄워서 탭바까지 덮어요
+function Sheet({ title, onClose, children, footer }) {
+  const [host, setHost] = useState(null);
+  useEffect(() => { setHost(document.querySelector(".madi-root") || document.body); }, []);
+  useEffect(() => {
+    const k = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [onClose]);
+  if (!host) return null;
+  return createPortal(
+    <div role="dialog" aria-modal="true" aria-label={typeof title === "string" ? title : t("settings")} style={{ position:"absolute", inset:0, zIndex:60, display:"flex", flexDirection:"column", justifyContent:"flex-end" }}>
+      <div onClick={onClose} style={{ position:"absolute", inset:0, background:"rgba(16,10,40,0.38)", animation:"fadeIn .2s ease" }} />
+      <div className="madi-sheet" style={{ position:"relative", background:C.sheet, ...blur(30), borderRadius:"28px 28px 0 0", borderTop:`1px solid ${C.border}`, boxShadow:"0 -12px 40px rgba(20,10,60,0.22)", padding:"8px 14px calc(14px + env(safe-area-inset-bottom))", maxHeight:"82%", display:"flex", flexDirection:"column", animation:"sheetUp .34s cubic-bezier(.2,.9,.3,1.08)" }}>
+        <div style={{ width:40, height:5, borderRadius:3, background:C.border, margin:"0 auto 8px", flexShrink:0 }} />
+        <div style={{ display:"flex", alignItems:"center", gap:8, padding:"0 4px 10px", flexShrink:0 }}>
+          <div style={{ flex:1, fontSize:18, fontWeight:800, letterSpacing:"-0.3px" }}>{title}</div>
+          <button onClick={onClose} aria-label={t("close")} style={{ ...iconBtnStyle, width:32, height:32, background:C.surface2, borderRadius:"50%", color:C.textSub }}><X size={16} /></button>
+        </div>
+        <div className="madi-scroll" style={{ flex:"0 1 auto", minHeight:0, padding:"0 2px 4px" }}>{children}</div>
+        {footer && <div style={{ flexShrink:0, paddingTop:10 }}>{footer}</div>}
+      </div>
+    </div>,
+    host,
+  );
+}
+
+// 큰 체크 행 (언어·말투 목록)
+function OptionRow({ icon, title, sub, active, onClick, trailing }) {
+  return (
+    <div style={{ display:"flex", alignItems:"center", borderRadius:18, background: active ? C.accentSoft : C.surface, border:`1px solid ${active ? C.borderActive : C.border}` }}>
+      <button onClick={onClick} aria-pressed={active} style={{ flex:1, minWidth:0, display:"flex", alignItems:"center", gap:10, padding:"11px 12px", background:"none", border:"none", cursor:"pointer", color:C.text, textAlign:"left" }}>
+        <span style={{ fontSize:22, width:28, textAlign:"center", flexShrink:0 }}>{icon}</span>
+        <span style={{ flex:1, minWidth:0 }}>
+          <span style={{ display:"block", fontSize:15, fontWeight: active ? 800 : 600, color: active ? C.accentInk : C.text, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{title}</span>
+          {sub && <span style={{ display:"block", fontSize:12, color:C.textMuted, marginTop:1, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{sub}</span>}
+        </span>
+        {active && <Check size={18} strokeWidth={2.6} style={{ color:C.accentInk, flexShrink:0 }} />}
+      </button>
+      {trailing}
+    </div>
+  );
+}
+
+function LangSheet({ title, value, allowAuto, onPick, onClose }) {
+  const list = allowAuto ? LANGUAGES : TARGET_LANGS;
+  return (
+    <Sheet title={title} onClose={onClose}>
+      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:8 }}>
+        {list.map(l => {
+          const sub = l.code === "auto" ? "" : langDisplayName(l.code);
+          return (
+            <OptionRow key={l.code} icon={l.flag} title={langLabel(l.code)} sub={sub && sub !== l.label ? sub : ""}
+              active={value === l.code} onClick={() => { onPick(l.code); onClose(); }} />
+          );
+        })}
+      </div>
+    </Sheet>
+  );
+}
+
+function ToneSheet({ tones, value, onPick, onAdd, onRemove, onClose }) {
+  const [name, setName] = useState("");
+  const add = () => { const n = name.trim(); if (!n) return; onAdd(n); setName(""); onClose(); };
+  return (
+    <Sheet title={t("sheetTone")} onClose={onClose}
+      footer={
+        <div style={{ display:"flex", gap:6, alignItems:"center", background:C.inset, border:`1px solid ${C.border}`, borderRadius:999, padding:"4px 4px 4px 14px" }}>
+          <Plus size={16} style={{ color:C.textMuted, flexShrink:0 }} />
+          <input value={name} onChange={e => setName(e.target.value)} placeholder={t("customTonePh")} maxLength={30} enterKeyHint="done"
+            onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); }}
+            style={{ flex:1, minWidth:0, background:"transparent", border:"none", outline:"none", color:C.text, fontSize:16, padding:"8px 0" }} />
+          <button onClick={add} disabled={!name.trim()} style={{ ...smallBtn, padding:"9px 16px", border:"none", background: name.trim() ? GRAD : C.surface2, color: name.trim() ? "#fff" : C.textMuted }}>{t("add")}</button>
+        </div>
+      }>
+      <div style={{ fontSize:12, color:C.textSub, margin:"-4px 4px 10px" }}>{t("toneHint")}</div>
+      <div style={{ display:"flex", flexDirection:"column", gap:8 }}>
+        {tones.map(tn => {
+          const custom = tn.id.startsWith("custom_");
+          return (
+            <OptionRow key={tn.id} icon={tn.emoji || "✨"} title={toneLabel(tn)} active={value === tn.id}
+              onClick={() => { onPick(tn.id); onClose(); }}
+              trailing={custom && (
+                <button onClick={() => onRemove(tn.id)} aria-label={`${t("delete")} ${toneLabel(tn)}`} style={{ ...iconBtnStyle, marginRight:6, color:C.textMuted }}><Trash2 size={16} /></button>
+              )} />
+          );
+        })}
+      </div>
+    </Sheet>
+  );
+}
+
+// 언어 고르기 줄: [🇰🇷 한국어 ▾] ⇄ [🇺🇸 English ▾]
+function LangButton({ code, caption, onClick }) {
+  return (
+    <button onClick={onClick} aria-label={`${caption}: ${langLabel(code)}`} style={{ flex:1, minWidth:0, display:"flex", alignItems:"center", gap:8, padding:"6px 10px 6px 8px", borderRadius:18, border:`1px solid ${C.border}`, background:C.tag, color:C.text, cursor:"pointer", textAlign:"left" }}>
+      <span style={{ width:30, height:30, borderRadius:"50%", background:C.surface, display:"flex", alignItems:"center", justifyContent:"center", fontSize:18, flexShrink:0 }}>{langFlag(code)}</span>
+      <span style={{ flex:1, minWidth:0 }}>
+        <span style={{ display:"block", fontSize:10.5, fontWeight:700, color:C.textMuted, lineHeight:1.2 }}>{caption}</span>
+        <span style={{ display:"block", fontSize:14, fontWeight:700, lineHeight:1.3, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{langLabel(code)}</span>
+      </span>
+      <ChevronDown size={15} style={{ color:C.textMuted, flexShrink:0 }} />
+    </button>
+  );
+}
+
+function LangBar({ from, to, fromCaption, toCaption, onFrom, onTo, onSwap, canSwap }) {
+  return (
+    <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom:8 }}>
+      <LangButton code={from} caption={fromCaption} onClick={onFrom} />
+      {onSwap ? (
+        <button onClick={onSwap} disabled={!canSwap} title={t("swap")} aria-label={t("swap")} style={{ width:34, height:34, borderRadius:"50%", border:`1px solid ${C.border}`, background: canSwap ? C.surface : "transparent", color: canSwap ? C.accentInk : C.textMuted, cursor: canSwap ? "pointer" : "default", display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0, padding:0, opacity: canSwap ? 1 : 0.5 }}>
+          <ArrowLeftRight size={15} strokeWidth={2.2} />
+        </button>
+      ) : (
+        <ArrowRight size={16} style={{ color:C.textMuted, flexShrink:0 }} />
+      )}
+      <LangButton code={to} caption={toCaption} onClick={onTo} />
+    </div>
+  );
+}
+
+// 입력 카드: 위에는 글, 아래 줄에는 [말투] ··· [지우기][마이크][보내기]
+function Composer({ textareaRef, value, setValue, keys, placeholder, enterSend, left, voice, onMic, onSend, sendLabel, loading }) {
+  const disabled = loading || !value.trim();
+  return (
+    <div className="madi-composer" style={{ background:C.inset, borderRadius:24, border:`1px solid ${C.border}`, padding:"4px 6px 6px" }}>
+      <textarea
+        ref={textareaRef} value={value} onChange={e => keys.handleChange(e, setValue)}
+        placeholder={placeholder} rows={1} enterKeyHint={enterSend ? "send" : "enter"}
+        style={{ ...textareaStyle, width:"100%", display:"block", padding:"9px 8px 6px", boxSizing:"border-box" }}
+        onKeyDown={keys.onKeyDown} onKeyUp={keys.onKeyUp}
+      />
+      <div style={{ display:"flex", alignItems:"center", gap:6 }}>
+        <div style={{ flex:1, minWidth:0, display:"flex" }}>{left}</div>
+        {value && (
+          <button onClick={() => { setValue(""); textareaRef?.current?.focus(); }} title={t("clearInput")} aria-label={t("clearInput")} style={{ ...iconBtnStyle, width:32, height:32, color:C.textMuted }}><X size={17} /></button>
+        )}
+        {voice?.supported && (
+          <button onClick={voice.listening ? voice.stop : onMic} title={t("voiceInput")} aria-label={t("voiceInput")}
+            style={{ width:38, height:38, borderRadius:"50%", border:"none", background: voice.listening ? "#ff5a6e" : C.tag, color: voice.listening ? "#fff" : C.textSub, cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0 }}>
+            {voice.listening ? <Square size={14} fill="currentColor" /> : <Mic size={18} />}
+          </button>
+        )}
+        <button onClick={() => onSend()} disabled={disabled} aria-label={sendLabel} style={sendBtn(disabled)}>
+          {loading ? <Spinner size={14} color="#fff"/> : <ArrowUp size={19} strokeWidth={2.6} />}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// 마지막에 고른 언어·말투를 기억해요 (이 기기에만)
+const PICK_KEY = "madi_picks_v1";
+function loadPicks() {
+  try { return JSON.parse(localStorage.getItem(PICK_KEY) || "{}") || {}; } catch { return {}; }
+}
+function savePicks(patch) {
+  try { localStorage.setItem(PICK_KEY, JSON.stringify({ ...loadPicks(), ...patch })); } catch {}
+}
+const okLang = (c, allowAuto) => (allowAuto && c === "auto") || TARGET_LANGS.some(l => l.code === c);
+
 function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPendingLoad, customTones, setCustomTones, favSet, toggleFavorite, enterSend }) {
   const [inputText,   setInputText]   = useState("");
-  const [sourceLang,  setSourceLang]  = useState("auto");
-  const [targetLang,  setTargetLang]  = useState("en");
-  const [tone,        setTone]        = useState("polite");
+  const [sourceLang,  setSourceLang]  = useState(() => { const v = loadPicks().trFrom; return okLang(v, true) ? v : "auto"; });
+  const [targetLang,  setTargetLang]  = useState(() => {
+    const v = loadPicks().trTo; if (okLang(v)) return v;
+    return getUiLang() === "en" ? "ko" : "en";
+  });
+  const [tone,        setTone]        = useState(() => loadPicks().tone || "polite");
   const [result,      setResult]      = useState(null);
   const [error,       setError]       = useState(null);
   const [loading,     setLoading]     = useState(false);
   const [live,        setLive]        = useState("");
   const [shortenLoad, setShortenLoad] = useState(false);
-  const [showAddTone, setShowAddTone] = useState(false);
-  const [newToneName, setNewToneName] = useState("");
+  const [sheet,       setSheet]       = useState(null); // "from" | "to" | "tone"
   const [notice,      setNotice]      = useState("");
   const textareaRef  = useRef(null);
   const scrollRef    = useRef(null);
   const lastReqRef   = useRef(null);
 
   const allTones = [...TONES, ...customTones];
+  const curTone = allTones.find(x => x.id === tone) || TONES[0];
+  useEffect(() => { if (!allTones.some(x => x.id === tone)) setTone("polite"); }, [customTones]); // eslint-disable-line
+  useEffect(() => { savePicks({ trFrom: sourceLang, trTo: targetLang, tone }); }, [sourceLang, targetLang, tone]);
 
   const resizeTextarea = () => {
     const el = textareaRef.current; if (!el) return;
@@ -706,7 +903,7 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
   useEffect(resizeTextarea, [inputText]);
 
   const voice = useVoiceInput(
-    (t) => setInputText(prev => (prev ? prev + " " : "") + t),
+    (said) => setInputText(prev => (prev ? prev + " " : "") + said),
     setNotice,
   );
 
@@ -715,7 +912,7 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
     if (!pendingLoad) return;
     setInputText("");
     setTargetLang(pendingLoad.targetLang || "en");
-    setTone(allTones.some(t => t.id === pendingLoad.tone) ? pendingLoad.tone : "polite");
+    setTone(allTones.some(x => x.id === pendingLoad.tone) ? pendingLoad.tone : "polite");
     setResult(pendingLoad);
     setError(null);
     setPendingLoad(null);
@@ -726,8 +923,7 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
     setLoading(true); setError(null); setResult(null); setLive("");
     scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
 
-    const toneLabel = allTones.find(t => t.id === req.tone)?.label || "공손하게";
-    const prompt = buildTranslatePrompt(req, toneLabel);
+    const prompt = buildTranslatePrompt(req, tonePrompt(allTones.find(x => x.id === req.tone)));
     const T = langName(req.targetLang);
 
     // 모델이 예상 답변·단어를 입력 언어(주로 한국어)로 잘못 쓰면 한 번 더 요청
@@ -738,8 +934,8 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
 
     try {
       let m = mapTranslation(await askJSONStream(prompt, 1500, (text) => {
-        const t = partialField(text, "translation");
-        if (t) setLive(t);
+        const part = partialField(text, "translation");
+        if (part) setLive(part);
       }));
       if (wrongLang(m)) {
         const retry = `IMPORTANT: your previous answer wrote Korean in "translation", "replies[].text" or "vocabulary[].word". Those fields must be ${T} only.\n\n` + prompt;
@@ -747,18 +943,18 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
         const m2 = p2 && mapTranslation(p2);
         if (m2?.translation && !wrongLang(m2)) m = m2;
       }
-      if (!m.translation) throw new Error("번역 결과가 비어 있어요.");
+      if (!m.translation) throw new Error(t("err_empty"));
       const ts = Date.now();
       const mapped = {
         ...m,
         inputText: req.inputText, targetLang: req.targetLang, sourceLang: req.sourceLang, tone: req.tone,
         timestamp: ts,
-        dateStr: new Date(ts).toLocaleString("ko-KR", { month:"short", day:"numeric", hour:"2-digit", minute:"2-digit" }),
+        dateStr: new Date(ts).toLocaleString(getUiLang(), { month:"short", day:"numeric", hour:"2-digit", minute:"2-digit" }),
       };
       setResult(mapped);
       addToHistory(mapped);
     } catch (e) {
-      setError(e.message || "번역에 실패했어요.");
+      setError(e.message || t("err_translate"));
     } finally {
       setLoading(false);
       setLive("");
@@ -776,60 +972,73 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
   const handleShorten = async () => {
     if (!result?.translation || shortenLoad) return;
     setShortenLoad(true);
-    const toneLabel = allTones.find(t => t.id === result.tone)?.label || "";
-    const prompt = `Make this ${langName(result.targetLang)} text shorter and more concise while keeping the meaning and tone ("${toneLabel}").
+    const tp = tonePrompt(allTones.find(x => x.id === result.tone));
+    const pron = langName(result.detectedLangCode || (result.sourceLang !== "auto" ? result.sourceLang : getUiLang()));
+    const prompt = `Make this ${langName(result.targetLang)} text shorter and more concise while keeping the meaning and tone ("${tp}").
 Text: ${JSON.stringify(result.translation)}
-"pronunciation" = how to read it, written in the script of ${result.detectedLang || "Korean"}.
+"pronunciation" = how to read it, written in the script of ${pron}.
 Respond with ONLY JSON: {"translation":"<shorter ${langName(result.targetLang)} text>","pronunciation":""}`;
     try {
       const p = await askJSON(prompt, 400);
-      const t = pick(p, "translation", "t");
-      if (!t) throw new Error("빈 응답");
-      const updated = { ...result, translation: t, romanization: pick(p, "pronunciation", "r") };
+      const tr = pick(p, "translation", "t");
+      if (!tr) throw new Error(t("err_empty"));
+      const updated = { ...result, translation: tr, romanization: pick(p, "pronunciation", "r") };
       setResult(updated);
       updateHistoryItem(updated);
     } catch (e) {
-      setNotice("짧게 만들기에 실패했어요. 다시 시도해주세요.");
+      setNotice(t("err_shorten"));
     } finally {
       setShortenLoad(false);
     }
   };
 
-  const addCustomTone = () => {
-    const name = newToneName.trim();
-    if (!name) return;
+  const addCustomTone = (name) => {
     const id = "custom_" + Date.now();
     setCustomTones(prev => [...prev, { id, label: name }]);
-    setTone(id); setNewToneName(""); setShowAddTone(false);
+    setTone(id);
   };
   const removeCustomTone = (id) => {
-    setCustomTones(prev => prev.filter(t => t.id !== id));
+    setCustomTones(prev => prev.filter(x => x.id !== id));
     if (tone === id) setTone("polite");
   };
 
+  // 자동감지일 때는 방금 감지된 언어로 바꿔요
+  const swapFrom = sourceLang === "auto" ? (result?.detectedLangCode || "") : sourceLang;
+  const canSwap = okLang(swapFrom) && swapFrom !== targetLang;
   const swapLangs = () => {
-    if (sourceLang === "auto") return;
-    setSourceLang(targetLang); setTargetLang(sourceLang);
+    if (!canSwap) return;
+    setSourceLang(targetLang); setTargetLang(swapFrom);
+    textareaRef.current?.focus();
   };
+  const pickFrom = (c) => { if (c === targetLang && okLang(sourceLang)) setTargetLang(sourceLang); setSourceLang(c); };
+  const pickTo = (c) => { if (c === sourceLang) setSourceLang(okLang(targetLang) ? targetLang : "auto"); setTargetLang(c); };
 
   const isFav = result ? favSet.has(result.timestamp) : false;
-  const sendDisabled = loading || !inputText.trim();
   const shownInput = loading ? lastReqRef.current?.inputText : (result?.inputText || (error ? lastReqRef.current?.inputText : ""));
+
+  const tonePill = (
+    <button onClick={() => setSheet("tone")} aria-label={`${t("sheetTone")}: ${toneLabel(curTone)}`}
+      style={{ display:"inline-flex", alignItems:"center", gap:5, maxWidth:"100%", minWidth:0, padding:"7px 10px 7px 9px", borderRadius:999, border:`1px solid ${C.borderActive}`, background:C.accentSoft, color:C.accentInk, fontSize:13, fontWeight:700, cursor:"pointer" }}>
+      <span style={{ fontSize:15, lineHeight:1 }}>{curTone.emoji || "✨"}</span>
+      <span style={{ whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{toneLabel(curTone)}</span>
+      <ChevronDown size={14} style={{ flexShrink:0, opacity:0.8 }} />
+    </button>
+  );
 
   return (
     <div style={{ display:"flex", flexDirection:"column", height:"100%" }}>
       <div ref={scrollRef} className="madi-scroll" style={{ flex:1, padding:"8px 14px 16px" }}>
         {!result && !loading && !error && (
-          <EmptyState title="무엇을 말하고 싶어요?" sub={<>한국어로 쓰면 자연스럽게 바꿔드려요.<br />예시를 눌러 바로 써보세요.</>} examples={EXAMPLES} onPick={(ex) => handleTranslate(ex)} />
+          <EmptyState title={t("trEmptyTitle")} sub={t("trEmptySub")} examples={t("examples")} onPick={(ex) => handleTranslate(ex)} />
         )}
         {shownInput && <MyBubble text={shownInput} />}
         {loading && (
           live ? (
             <Card>
-              <SectionLabel>{langFlag(lastReqRef.current?.targetLang)} 번역하는 중</SectionLabel>
+              <SectionLabel>{langFlag(lastReqRef.current?.targetLang)} {t("translating")}</SectionLabel>
               <div className="madi-caret" style={{ fontSize:22, fontWeight:700, lineHeight:1.4, wordBreak:"break-word", letterSpacing:"-0.3px" }}>{live}</div>
               <div style={{ display:"flex", alignItems:"center", gap:10, marginTop:14, fontSize:12, color:C.textMuted }}>
-                <Dots /> 예상 답변이랑 단어 고르는 중
+                <Dots /> {t("picking")}
               </div>
             </Card>
           ) : (
@@ -844,7 +1053,7 @@ Respond with ONLY JSON: {"translation":"<shorter ${langName(result.targetLang)} 
           <ResultView
             r={result}
             actions={<>
-              <button onClick={handleShorten} disabled={shortenLoad} title="짧게 다듬기" aria-label="짧게 다듬기" style={{ ...iconBtnStyle, color: C.textMuted }}>
+              <button onClick={handleShorten} disabled={shortenLoad} title={t("shorten")} aria-label={t("shorten")} style={{ ...iconBtnStyle, color: C.textMuted }}>
                 {shortenLoad ? <Spinner size={13} color={C.textMuted}/> : <Minimize2 size={18} strokeWidth={1.7} />}
               </button>
               <StarBtn active={isFav} onToggle={() => toggleFavorite(result)} />
@@ -856,70 +1065,22 @@ Respond with ONLY JSON: {"translation":"<shorter ${langName(result.targetLang)} 
       {/* 하단 입력 영역 */}
       <div className="madi-dock" style={dockStyle}>
         <Notice message={notice} onClose={() => setNotice("")} />
-
-        {/* 톤: 옆으로 밀어서 더 볼 수 있다는 걸 오른쪽 흐림으로 보여줘요 */}
-        <div className="madi-noscrollbar madi-fade-right" style={{ display:"flex", gap:6, marginBottom:8, overflowX:"auto", alignItems:"center", paddingRight:40 }}>
-          {allTones.map(t => {
-            const active = tone === t.id;
-            const custom = t.id.startsWith("custom_");
-            return (
-              <span key={t.id} style={{ display:"inline-flex", flexShrink:0, alignItems:"center", borderRadius:999, border:`1px solid ${active ? C.borderActive : C.border}`, background: active ? C.tagActive : C.tag }}>
-                <button onClick={() => setTone(t.id)} style={{ ...chipStyle, border:"none", background:"none", fontWeight: active ? 700 : 500, color: active ? C.accentInk : C.textSub, paddingRight: custom && active ? 4 : 13 }}>{t.label}</button>
-                {custom && active && (
-                  <button onClick={() => removeCustomTone(t.id)} title="삭제" aria-label="상황 삭제" style={{ border:"none", background:"none", color:C.textMuted, cursor:"pointer", padding:"0 9px 0 0", display:"flex" }}><X size={13} /></button>
-                )}
-              </span>
-            );
-          })}
-          <button onClick={() => setShowAddTone(v => !v)} title="상황 추가" aria-label="상황 추가" style={{ ...chipStyle, padding:"7px 10px", display:"flex", border:`1px dashed ${showAddTone ? C.borderActive : C.border}`, background: showAddTone ? C.tagActive : "transparent", color:C.textSub }}><Plus size={15} /></button>
-        </div>
-        {showAddTone && (
-          <div style={{ display:"flex", gap:6, marginBottom:8, alignItems:"center" }}>
-            <input
-              autoFocus value={newToneName} onChange={e => setNewToneName(e.target.value)}
-              placeholder="상황 직접 입력 (예: 비즈니스 이메일)" maxLength={30} enterKeyHint="done"
-              style={{ flex:1, minWidth:0, background:C.inset, border:`1px solid ${C.borderActive}`, borderRadius:999, color:C.text, fontSize:16, padding:"8px 14px", outline:"none" }}
-              onKeyDown={e => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addCustomTone(); }}
-            />
-            <button onClick={addCustomTone} style={{ ...smallBtn, padding:"9px 16px", background:GRAD, color:"#fff", border:"none" }}>추가</button>
-          </div>
-        )}
-
-        {/* 언어 */}
-        <div style={{ display:"flex", gap:6, marginBottom:8, alignItems:"center" }}>
-          <select value={sourceLang} onChange={e => setSourceLang(e.target.value)} style={selectStyle} aria-label="입력 언어">
-            {LANGUAGES.map(l => <option key={l.code} value={l.code}>{l.flag} {l.label}</option>)}
-          </select>
-          <button onClick={swapLangs} disabled={sourceLang === "auto"} title="언어 바꾸기" aria-label="언어 바꾸기" style={{ width:32, height:32, borderRadius:"50%", border:`1px solid ${C.border}`, background:C.tag, color: sourceLang === "auto" ? C.textMuted : C.text, cursor: sourceLang === "auto" ? "default" : "pointer", display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0, padding:0 }}><ArrowLeftRight size={14} /></button>
-          <select value={targetLang} onChange={e => setTargetLang(e.target.value)} style={selectStyle} aria-label="번역할 언어">
-            {TARGET_LANGS.map(l => <option key={l.code} value={l.code}>{l.flag} {l.label}</option>)}
-          </select>
-        </div>
-
-        {/* 입력창 */}
-        <div style={inputBox}>
-          <textarea
-            ref={textareaRef} value={inputText} onChange={e => keys.handleChange(e, setInputText)}
-            placeholder={enterSend ? "번역할 문장 입력 (엔터로 번역)" : "번역할 문장 입력..."} rows={1}
-            enterKeyHint={enterSend ? "send" : "enter"}
-            style={textareaStyle}
-            onKeyDown={keys.onKeyDown} onKeyUp={keys.onKeyUp}
-          />
-          <div style={{ display:"flex", gap:6, alignItems:"center", flexShrink:0 }}>
-            {voice.supported && (
-              <button
-                onClick={voice.listening ? voice.stop : () => voice.start(sourceLang === "auto" ? "ko" : sourceLang)}
-                title={sourceLang === "auto" ? "음성 입력 (한국어)" : "음성 입력"} aria-label="음성 입력"
-                style={{ width:38, height:38, borderRadius:"50%", border:"none", background: voice.listening ? "#ff5a6e" : C.tag, color: voice.listening ? "#fff" : C.textSub, cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center" }}>
-                {voice.listening ? <Square size={14} fill="currentColor" /> : <Mic size={18} />}
-              </button>
-            )}
-            <button onClick={() => handleTranslate()} disabled={sendDisabled} aria-label="번역" style={sendBtn(sendDisabled)}>
-              {loading ? <Spinner size={14} color="#fff"/> : <ArrowUp size={19} strokeWidth={2.6} />}
-            </button>
-          </div>
-        </div>
+        <LangBar
+          from={sourceLang} to={targetLang} fromCaption={t("sheetFrom")} toCaption={t("sheetTo")}
+          onFrom={() => setSheet("from")} onTo={() => setSheet("to")} onSwap={swapLangs} canSwap={canSwap}
+        />
+        <Composer
+          textareaRef={textareaRef} value={inputText} setValue={setInputText} keys={keys}
+          placeholder={enterSend ? t("phEnter") : t("ph")} enterSend={enterSend}
+          left={tonePill} voice={voice}
+          onMic={() => voice.start(sourceLang === "auto" ? getUiLang() : sourceLang)}
+          onSend={handleTranslate} sendLabel={t("translateBtn")} loading={loading}
+        />
       </div>
+
+      {sheet === "from" && <LangSheet title={t("sheetFrom")} value={sourceLang} allowAuto onPick={pickFrom} onClose={() => setSheet(null)} />}
+      {sheet === "to" && <LangSheet title={t("sheetTo")} value={targetLang} onPick={pickTo} onClose={() => setSheet(null)} />}
+      {sheet === "tone" && <ToneSheet tones={allTones} value={tone} onPick={setTone} onAdd={addCustomTone} onRemove={removeCustomTone} onClose={() => setSheet(null)} />}
     </div>
   );
 }
@@ -953,21 +1114,31 @@ const normalizeLines = (arr) => (Array.isArray(arr) ? arr : [])
 
 function ScriptTab({ enterSend }) {
   const [topic,       setTopic]       = useState("");
-  const [sourceLang,  setSourceLang]  = useState("ko");
-  const [targetLang,  setTargetLang]  = useState("en");
-  // 생성 당시 언어를 함께 저장 → 이후 드롭다운을 바꿔도 발음/이어보기가 꼬이지 않음
+  const [sourceLang,  setSourceLang]  = useState(() => { const v = loadPicks().scFrom; return okLang(v) ? v : (okLang(getUiLang()) ? getUiLang() : "en"); });
+  const [targetLang,  setTargetLang]  = useState(() => { const v = loadPicks().scTo; return okLang(v) ? v : (getUiLang() === "en" ? "ko" : "en"); });
+  // 생성 당시 언어를 함께 저장 → 이후 언어를 바꿔도 발음/이어보기가 꼬이지 않음
   const [script,      setScript]      = useState(null); // { title, lines, sourceLang, targetLang, topic }
   const [loading,     setLoading]     = useState(false);
   const [moreLoading, setMoreLoading] = useState(false);
   const [error,       setError]       = useState(null);
   const [moreError,   setMoreError]   = useState(null);
+  const [sheet,       setSheet]       = useState(null);
+  const [notice,      setNotice]      = useState("");
   const bottomRef = useRef(null);
+  const textareaRef = useRef(null);
   const lastTopicRef = useRef("");
+  useEffect(() => { savePicks({ scFrom: sourceLang, scTo: targetLang }); }, [sourceLang, targetLang]);
+  useEffect(() => {
+    const el = textareaRef.current; if (!el) return;
+    el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 120) + "px";
+  }, [topic]);
 
-  const generate = async (t) => {
-    lastTopicRef.current = t;
+  const voice = useVoiceInput((said) => setTopic(prev => (prev ? prev + " " : "") + said), setNotice);
+
+  const generate = async (topicText) => {
+    lastTopicRef.current = topicText;
     setLoading(true); setError(null); setMoreError(null); setScript(null);
-    const prompt = `Write a realistic conversation script for this situation: ${JSON.stringify(t)}
+    const prompt = `Write a realistic conversation script for this situation: ${JSON.stringify(topicText)}
 The conversation is in ${langName(targetLang)} (${targetLang}). The learner speaks ${langName(sourceLang)}.
 - 6-8 lines, speakers "A" and "B" alternating, starting with "A".
 - "target" = the line in ${langName(targetLang)}.
@@ -978,20 +1149,20 @@ Respond with ONLY JSON: {"title":"","lines":[{"speaker":"A","target":"","rom":""
     try {
       const p = await askJSON(prompt, 2000);
       const lines = normalizeLines(p.lines);
-      if (!lines.length) throw new Error("스크립트가 비어 있어요.");
-      setScript({ title: p.title || t, lines, sourceLang, targetLang, topic: t });
+      if (!lines.length) throw new Error(t("err_empty"));
+      setScript({ title: p.title || topicText, lines, sourceLang, targetLang, topic: topicText });
     } catch (e) {
-      setError(e.message || "생성에 실패했어요.");
+      setError(e.message || t("err_script"));
     } finally {
       setLoading(false);
     }
   };
 
   const handleGenerate = (override) => {
-    const t = (typeof override === "string" ? override : topic).trim();
-    if (!t || loading) return;
+    const topicText = (typeof override === "string" ? override : topic).trim();
+    if (!topicText || loading) return;
     setTopic("");
-    generate(t);
+    generate(topicText);
   };
   const keys = useSubmitKeys(enterSend, handleGenerate);
 
@@ -1011,29 +1182,30 @@ Respond with ONLY JSON: {"lines":[{"speaker":"${nextSpeaker}","target":"","rom":
     try {
       const p = await askJSON(prompt, 1500);
       const more = normalizeLines(p.lines);
-      if (!more.length) throw new Error("빈 응답");
+      if (!more.length) throw new Error(t("err_empty"));
       setScript(prev => ({ ...prev, lines: [...prev.lines, ...more] }));
       setTimeout(() => bottomRef.current?.scrollIntoView({ behavior:"smooth", block:"end" }), 80);
     } catch (e) {
-      setMoreError("대화를 이어가지 못했어요.");
+      setMoreError(t("err_more"));
     } finally {
       setMoreLoading(false);
     }
   };
 
-  const sendDisabled = loading || !topic.trim();
+  const pickFrom = (c) => { if (c === targetLang) setTargetLang(sourceLang); setSourceLang(c); };
+  const pickTo = (c) => { if (c === sourceLang) setSourceLang(targetLang); setTargetLang(c); };
 
   return (
     <div style={{ display:"flex", flexDirection:"column", height:"100%" }}>
       <div className="madi-scroll" style={{ flex:1, padding:"8px 14px 16px" }}>
         {!script && !loading && !error && (
-          <EmptyState title="어떤 대화를 연습할까요?" sub={<>상황을 적으면 실제 대화 대본을 만들어드려요.</>} examples={SCRIPT_EXAMPLES} onPick={(ex) => handleGenerate(ex)} />
+          <EmptyState title={t("scEmptyTitle")} sub={t("scEmptySub")} examples={t("scriptExamples")} onPick={(ex) => handleGenerate(ex)} />
         )}
         {loading && (
           <div className="madi-pop" style={{ display:"flex", alignItems:"flex-end", gap:8, marginTop:8 }}>
             <Mascot size={38} className="madi-float" />
             <div style={{ ...glass(20), borderRadius:"20px 20px 20px 6px", padding:"12px 16px", display:"flex", alignItems:"center", gap:10, fontSize:13, color:C.textSub }}>
-              <Dots /> 대본 쓰는 중
+              <Dots /> {t("writing")}
             </div>
           </div>
         )}
@@ -1050,35 +1222,28 @@ Respond with ONLY JSON: {"lines":[{"speaker":"${nextSpeaker}","target":"","rom":
             <div ref={bottomRef} style={{ marginTop:18, display:"flex", flexDirection:"column", alignItems:"center", gap:8 }}>
               {moreError && <div style={{ color:C.danger, fontSize:12 }}>{moreError}</div>}
               <button onClick={handleLoadMore} disabled={moreLoading} style={{ ...smallBtn, padding:"11px 20px", fontSize:13, color:C.accentInk, background:C.accentSoft, border:`1px solid ${C.borderActive}` }}>
-                {moreLoading ? <><Spinner size={12} color={C.accentInk}/> 이어 쓰는 중</> : "다음 대화 이어보기 ↓"}
+                {moreLoading ? <><Spinner size={12} color={C.accentInk}/> {t("continuing")}</> : t("continueBtn")}
               </button>
             </div>
           </div>
         )}
       </div>
       <div className="madi-dock" style={dockStyle}>
-        <div style={{ display:"flex", gap:6, marginBottom:8, alignItems:"center" }}>
-          <select value={sourceLang} onChange={e => setSourceLang(e.target.value)} style={selectStyle} aria-label="내 언어">
-            {TARGET_LANGS.map(l => <option key={l.code} value={l.code}>{l.flag} {l.label}</option>)}
-          </select>
-          <span style={{ color:C.textMuted, fontSize:13, flexShrink:0 }}>→</span>
-          <select value={targetLang} onChange={e => setTargetLang(e.target.value)} style={selectStyle} aria-label="연습할 언어">
-            {TARGET_LANGS.map(l => <option key={l.code} value={l.code}>{l.flag} {l.label}</option>)}
-          </select>
-        </div>
-        <div style={inputBox}>
-          <textarea
-            value={topic} onChange={e => keys.handleChange(e, setTopic)}
-            placeholder="예: 일본 편의점에서 물건 사기" rows={1}
-            enterKeyHint={enterSend ? "send" : "enter"}
-            style={textareaStyle}
-            onKeyDown={keys.onKeyDown} onKeyUp={keys.onKeyUp}
-          />
-          <button onClick={() => handleGenerate()} disabled={sendDisabled} aria-label="만들기" style={sendBtn(sendDisabled)}>
-            {loading ? <Spinner size={14} color="#fff"/> : <ArrowUp size={19} strokeWidth={2.6} />}
-          </button>
-        </div>
+        <Notice message={notice} onClose={() => setNotice("")} />
+        <LangBar
+          from={sourceLang} to={targetLang} fromCaption={t("sheetMine")} toCaption={t("sheetPractice")}
+          onFrom={() => setSheet("from")} onTo={() => setSheet("to")}
+        />
+        <Composer
+          textareaRef={textareaRef} value={topic} setValue={setTopic} keys={keys}
+          placeholder={t("scPh")} enterSend={enterSend}
+          left={<span style={{ fontSize:12, color:C.textMuted, paddingLeft:6, whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>🎬 A ↔ B</span>}
+          voice={voice} onMic={() => voice.start(sourceLang)}
+          onSend={handleGenerate} sendLabel={t("make")} loading={loading}
+        />
       </div>
+      {sheet === "from" && <LangSheet title={t("sheetMine")} value={sourceLang} onPick={pickFrom} onClose={() => setSheet(null)} />}
+      {sheet === "to" && <LangSheet title={t("sheetPractice")} value={targetLang} onPick={pickTo} onClose={() => setSheet(null)} />}
     </div>
   );
 }
@@ -1091,8 +1256,8 @@ function HistoryTab({ history, clearHistory, onReuse, favSet, toggleFavorite }) 
 
   useEffect(() => {
     if (!confirmClear) return;
-    const t = setTimeout(() => setConfirmClear(false), 3000);
-    return () => clearTimeout(t);
+    const timer = setTimeout(() => setConfirmClear(false), 3000);
+    return () => clearTimeout(timer);
   }, [confirmClear]);
 
   const favorites = history.filter(h => favSet.has(h.timestamp));
@@ -1104,13 +1269,13 @@ function HistoryTab({ history, clearHistory, onReuse, favSet, toggleFavorite }) 
     return (
       <div className="madi-scroll" style={{ height:"100%", padding:"12px 14px calc(20px + env(safe-area-inset-bottom))" }}>
         <div style={{ display:"flex", gap:8, marginBottom:14, alignItems:"center" }}>
-          <button onClick={() => setSelectedTs(null)} style={smallBtn}><ChevronLeft size={14} /> 목록</button>
-          <button onClick={() => onReuse(selected)} style={{ ...smallBtn, color:C.accentInk, background:C.accentSoft, borderColor:C.borderActive }}>번역 탭에서 열기</button>
+          <button onClick={() => setSelectedTs(null)} style={smallBtn}><ChevronLeft size={14} /> {t("list")}</button>
+          <button onClick={() => onReuse(selected)} style={{ ...smallBtn, color:C.accentInk, background:C.accentSoft, borderColor:C.borderActive }}>{t("openInTranslate")}</button>
           <button onClick={() => toggleFavorite(selected)} style={{ ...smallBtn, marginLeft:"auto", color: isFav ? C.star : C.textSub }}>
-            <Star size={13} fill={isFav ? "currentColor" : "none"} /> {isFav ? "저장됨" : "즐겨찾기"}
+            <Star size={13} fill={isFav ? "currentColor" : "none"} /> {isFav ? t("saved") : t("favorite")}
           </button>
         </div>
-        <div style={{ fontSize:12, color:C.textMuted, marginBottom:8 }}>{selected.dateStr}</div>
+        <div style={{ fontSize:12, color:C.textMuted, marginBottom:8 }}>{fmtDate(selected)}</div>
         <MyBubble text={selected.inputText} />
         <ResultView r={selected} />
       </div>
@@ -1124,8 +1289,8 @@ function HistoryTab({ history, clearHistory, onReuse, favSet, toggleFavorite }) 
     <div style={{ height:"100%", display:"flex", flexDirection:"column" }}>
       <div style={{ padding:"10px 14px 4px", flexShrink:0 }}>
         <div style={{ display:"flex", background:C.inset, borderRadius:14, padding:3, border:`1px solid ${C.border}` }}>
-          {[{ id:"all", label:`전체 ${history.length}` }, { id:"favorites", label:`즐겨찾기 ${favorites.length}` }].map(t => (
-            <button key={t.id} onClick={() => setActiveTab(t.id)} style={{ flex:1, padding:"8px 0", border:"none", borderRadius:11, fontSize:13, cursor:"pointer", background: activeTab === t.id ? C.surface2 : "transparent", color: activeTab === t.id ? C.text : C.textSub, fontWeight: activeTab === t.id ? 700 : 500, boxShadow: activeTab === t.id ? "var(--shadow)" : "none" }}>{t.label}</button>
+          {[{ id:"all", label:t("histAll", history.length) }, { id:"favorites", label:t("histFav", favorites.length) }].map(x => (
+            <button key={x.id} onClick={() => setActiveTab(x.id)} style={{ flex:1, padding:"8px 0", border:"none", borderRadius:11, fontSize:13, cursor:"pointer", background: activeTab === x.id ? C.surface2 : "transparent", color: activeTab === x.id ? C.text : C.textSub, fontWeight: activeTab === x.id ? 700 : 500, boxShadow: activeTab === x.id ? "var(--shadow)" : "none" }}>{x.label}</button>
           ))}
         </div>
       </div>
@@ -1133,8 +1298,8 @@ function HistoryTab({ history, clearHistory, onReuse, favSet, toggleFavorite }) 
         {displayList.length === 0 ? (
           <div style={{ display:"flex", flexDirection:"column", alignItems:"center", textAlign:"center", color:C.textSub, fontSize:14, marginTop:48, gap:12 }}>
             <Mascot size={64} className="madi-float" />
-            {activeTab === "favorites" ? "즐겨찾기한 번역이 없어요" : "번역 기록이 없어요"}
-            {activeTab === "favorites" && <div style={{ fontSize:12, color:C.textMuted, marginTop:-6 }}>번역 결과에서 ☆을 눌러 추가해보세요</div>}
+            {activeTab === "favorites" ? t("noFav") : t("noHist")}
+            {activeTab === "favorites" && <div style={{ fontSize:12, color:C.textMuted, marginTop:-6 }}>{t("favHint")}</div>}
           </div>
         ) : (
           <>
@@ -1145,7 +1310,7 @@ function HistoryTab({ history, clearHistory, onReuse, favSet, toggleFavorite }) 
                   onClick={() => { if (confirmClear) { clearHistory(); setConfirmClear(false); } else setConfirmClear(true); }}
                   style={{ ...smallBtn, color:C.danger, borderColor: confirmClear ? C.dangerBorder : C.border, background: confirmClear ? C.dangerBg : C.surface2 }}>
                   <Trash2 size={13} />
-                  {confirmClear ? `한 번 더 누르면 ${nonFavCount}개 삭제` : "기록 삭제 (즐겨찾기 제외)"}
+                  {confirmClear ? t("clearConfirm", nonFavCount) : t("clear")}
                 </button>
               </div>
             )}
@@ -1161,9 +1326,9 @@ function HistoryTab({ history, clearHistory, onReuse, favSet, toggleFavorite }) 
                       <div style={{ flex:1, minWidth:0 }}>
                         <div style={{ fontSize:13, color:C.textSub, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{item.inputText}</div>
                         <div style={{ fontSize:15, fontWeight:700, color:C.text, marginTop:2, overflow:"hidden", textOverflow:"ellipsis", whiteSpace:"nowrap" }}>{langFlag(item.targetLang)} {item.translation}</div>
-                        <div style={{ fontSize:11, color:C.textMuted, marginTop:4 }}>{item.dateStr}</div>
+                        <div style={{ fontSize:11, color:C.textMuted, marginTop:4 }}>{fmtDate(item)}</div>
                       </div>
-                      <button onClick={e => { e.stopPropagation(); toggleFavorite(item); }} aria-label="즐겨찾기" style={{ ...iconBtnStyle, color: isFav ? C.star : C.textMuted }}>
+                      <button onClick={e => { e.stopPropagation(); toggleFavorite(item); }} aria-label={t("favorite")} style={{ ...iconBtnStyle, color: isFav ? C.star : C.textMuted }}>
                         <Star size={18} strokeWidth={1.7} fill={isFav ? "currentColor" : "none"} />
                       </button>
                     </div>
@@ -1209,48 +1374,46 @@ function SettingRow({ title, sub, children, column }) {
   );
 }
 
-const SYNC_TEXT = {
-  off_redis: "아직 꺼져 있어요. Vercel에서 Upstash Redis를 연결하면 켜져요.",
-  off_passcode: "Redis는 연결됐어요. 기록을 지키려고 APP_PASSCODE(비밀번호)도 정해야 켜져요.",
-  idle: "다른 기기와 기록을 맞추고 있어요.",
-  syncing: "동기화 중…",
-  ok: "동기화됨",
-  error: "동기화하지 못했어요. 잠시 후 다시 시도해요.",
-};
-
 function SettingsSheet({ settings, setSettings, sync, onSyncNow, onClose }) {
   const set = (k) => (v) => setSettings(s => ({ ...s, [k]: v }));
-  const syncKey = sync.status === "off" ? `off_${sync.reason || "redis"}` : sync.status;
+  const syncKey = sync.status === "off" ? `sync_off_${sync.reason || "redis"}` : `sync_${sync.status}`;
+  const ui = getUiLang();
   return (
-    <div style={{ position:"absolute", inset:0, zIndex:200, display:"flex", flexDirection:"column", justifyContent:"flex-end" }}>
-      <div onClick={onClose} style={{ position:"absolute", inset:0, background:"rgba(10,6,30,0.35)", animation:"fadeIn 0.2s ease" }} />
-      <div role="dialog" aria-label="설정" style={{ position:"relative", background:C.sheet, ...blur(30), borderRadius:"28px 28px 0 0", border:`1px solid ${C.border}`, borderBottom:"none", padding:"10px 20px calc(20px + env(safe-area-inset-bottom))", animation:"sheetUp 0.32s cubic-bezier(0.22,1,0.36,1)", maxHeight:"85%", overflowY:"auto" }}>
-        <div style={{ width:40, height:5, borderRadius:999, background:C.border, margin:"0 auto 10px" }} />
-        <div style={{ display:"flex", alignItems:"center", gap:10, marginBottom:4 }}>
-          <Mascot size={30} />
-          <div style={{ fontSize:19, fontWeight:800, flex:1 }}>설정</div>
-          <button onClick={onClose} aria-label="닫기" style={{ ...iconBtnStyle, background:C.surface2, borderRadius:"50%", color:C.textSub }}><X size={17} /></button>
-        </div>
-
-        <SettingRow title="화면" column>
-          <Segmented value={settings.theme} onChange={set("theme")} options={[{ id:"auto", label:"자동" }, { id:"light", label:"☀️ 라이트" }, { id:"dark", label:"🌙 다크" }]} />
+    <Sheet title={<span style={{ display:"inline-flex", alignItems:"center", gap:8 }}><Mascot size={28} />{t("settings")}</span>} onClose={onClose}
+      footer={<div style={{ fontSize:11, color:C.textMuted, textAlign:"center" }}>마디 MADI · {t("settingsFoot")}</div>}>
+      <div style={{ padding:"0 6px" }}>
+        <SettingRow title={t("uiLang")} column>
+          <div style={{ display:"grid", gridTemplateColumns:"repeat(3, 1fr)", gap:6 }}>
+            {UI_LANGS.map(code => {
+              const on = ui === code;
+              return (
+                <button key={code} onClick={() => set("uiLang")(code)} aria-pressed={on}
+                  style={{ display:"flex", alignItems:"center", justifyContent:"center", gap:5, padding:"9px 4px", borderRadius:14, border:`1px solid ${on ? C.borderActive : C.border}`, background: on ? C.accentSoft : C.surface, color: on ? C.accentInk : C.text, fontSize:13, fontWeight: on ? 800 : 600, cursor:"pointer", minWidth:0 }}>
+                  <span style={{ fontSize:15 }}>{langFlag(code)}</span>
+                  <span style={{ whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>{langLabel(code)}</span>
+                </button>
+              );
+            })}
+          </div>
         </SettingRow>
-        <SettingRow title="엔터로 바로 번역" sub={settings.enterSend ? "키보드의 보내기(엔터)를 누르면 번역해요. 줄바꿈은 Shift+엔터." : "엔터는 줄바꿈이에요. ↑ 버튼으로 번역해요."}>
-          <Toggle on={settings.enterSend} onChange={set("enterSend")} label="엔터로 바로 번역" />
+        <SettingRow title={t("theme")} column>
+          <Segmented value={settings.theme} onChange={set("theme")} options={[{ id:"auto", label:t("themeAuto") }, { id:"light", label:t("themeLight") }, { id:"dark", label:t("themeDark") }]} />
         </SettingRow>
-        <SettingRow title="읽어주는 목소리" sub="Gemini 목소리가 더 자연스러워요. 무료 한도를 넘거나 오류가 나면 기기 목소리로 읽어요." column>
-          <Segmented value={settings.voice} onChange={set("voice")} options={[{ id:"gemini", label:"✨ Gemini" }, { id:"device", label:"📱 기기" }]} />
+        <SettingRow title={t("enterTitle")} sub={settings.enterSend ? t("enterOn") : t("enterOff")}>
+          <Toggle on={settings.enterSend} onChange={set("enterSend")} label={t("enterTitle")} />
         </SettingRow>
-        <SettingRow title="기기 간 동기화" sub={SYNC_TEXT[syncKey] || ""}>
+        <SettingRow title={t("voiceTitle")} sub={t("voiceSub")} column>
+          <Segmented value={settings.voice} onChange={set("voice")} options={[{ id:"gemini", label:t("voiceGemini") }, { id:"device", label:t("voiceDevice") }]} />
+        </SettingRow>
+        <SettingRow title={t("syncTitle")} sub={t(syncKey)}>
           {sync.status !== "off" && (
             <button onClick={onSyncNow} disabled={sync.status === "syncing"} style={{ ...smallBtn, color:C.accentInk, background:C.accentSoft, borderColor:C.borderActive }}>
-              <RefreshCw size={13} style={{ animation: sync.status === "syncing" ? "spin 0.8s linear infinite" : "none" }} /> 지금
+              <RefreshCw size={13} style={{ animation: sync.status === "syncing" ? "spin 0.8s linear infinite" : "none" }} /> {t("syncNow")}
             </button>
           )}
         </SettingRow>
-        <div style={{ fontSize:11, color:C.textMuted, marginTop:14, textAlign:"center" }}>마디 MADI · 이 설정은 이 기기에만 저장돼요</div>
       </div>
-    </div>
+    </Sheet>
   );
 }
 
@@ -1281,12 +1444,16 @@ export default function MadiApp() {
   const [showSettings,  setShowSettings]  = useState(false);
   const [pendingLoad,   setPendingLoad]   = useState(null);
   const [storageReady,  setStorageReady]  = useState(false);
-  const [settings,      setSettings]      = useState(DEFAULT_SETTINGS);
+  const [settings,      setSettings]      = useState(() => loadSettings());
   const [sync,          setSync]          = useState({ status: "idle" });
 
   useViewportFit();
   useTheme(settings.theme);
   prefs.voice = settings.voice;
+  // 앱 언어: 설정에서 고른 것, 없으면 기기 언어. 자식들이 그리기 전에 정해요
+  const uiLang = UI_LANGS.includes(settings.uiLang) ? settings.uiLang : readSavedUiLang();
+  setUiLang(uiLang);
+  useEffect(() => { document.documentElement.lang = uiLang; }, [uiLang]);
 
   const favSet = useMemo(() => new Set(favTimestamps), [favTimestamps]);
   const favRef = useRef(favSet);
@@ -1429,8 +1596,8 @@ export default function MadiApp() {
   };
 
   const tabs = [
-    { id:"translate", label:"바로번역", Icon:Languages },
-    { id:"script",    label:"대화연습", Icon:MessagesSquare },
+    { id:"translate", label:t("tabTranslate"), Icon:Languages },
+    { id:"script",    label:t("tabScript"),    Icon:MessagesSquare },
   ];
 
   const headerBtn = { height:36, borderRadius:999, border:`1px solid ${C.border}`, background:C.surface2, color:C.text, cursor:"pointer", display:"inline-flex", alignItems:"center", justifyContent:"center", gap:5, fontSize:13, fontWeight:700, boxShadow:"var(--shadow)" };
@@ -1444,15 +1611,15 @@ export default function MadiApp() {
       {/* 헤더: 흐림 효과 없이 (아이폰에서 글자가 번져 보이던 문제) */}
       <div style={{ display:"flex", alignItems:"center", gap:8, padding:"calc(env(safe-area-inset-top) + 10px) 14px 8px 16px", flexShrink:0 }}>
         <Mascot size={30} />
-        <span style={{ fontSize:22, fontWeight:800, letterSpacing:"-0.6px" }}>마디</span>
+        <span style={{ fontSize:22, fontWeight:800, letterSpacing:"-0.6px" }}>{uiLang === "ko" ? "마디" : "Madi"}</span>
         <div style={{ marginLeft:"auto", display:"flex", gap:8 }}>
           {history.length > 0 && (
-            <button onClick={() => setShowHistory(true)} aria-label="번역 기록" style={{ ...headerBtn, padding:"0 12px" }}>
+            <button onClick={() => setShowHistory(true)} aria-label={t("histTitle")} style={{ ...headerBtn, padding:"0 12px" }}>
               <Clock size={15} strokeWidth={2.2} /> {history.length}
               {favTimestamps.length > 0 && <span style={{ color:C.star, display:"inline-flex", alignItems:"center", gap:2 }}><Star size={12} fill="currentColor" strokeWidth={0} />{favTimestamps.length}</span>}
             </button>
           )}
-          <button onClick={() => setShowSettings(true)} aria-label="설정" style={{ ...headerBtn, width:36 }}>
+          <button onClick={() => setShowSettings(true)} aria-label={t("settings")} style={{ ...headerBtn, width:36 }}>
             <Settings size={17} strokeWidth={2} />
           </button>
         </div>
@@ -1492,8 +1659,8 @@ export default function MadiApp() {
         <div style={{ position:"absolute", inset:0, zIndex:100, display:"flex", flexDirection:"column", background:"var(--bg)", animation:"fadeIn 0.2s ease" }}>
           <Backdrop />
           <div style={{ position:"relative", display:"flex", alignItems:"center", gap:10, padding:"calc(env(safe-area-inset-top) + 10px) 16px 8px", flexShrink:0 }}>
-            <button onClick={() => setShowHistory(false)} style={{ ...smallBtn, color:C.text }}><ChevronLeft size={14} /> 닫기</button>
-            <span style={{ fontSize:18, fontWeight:800 }}>번역 기록</span>
+            <button onClick={() => setShowHistory(false)} style={{ ...smallBtn, color:C.text }}><ChevronLeft size={14} /> {t("close")}</button>
+            <span style={{ fontSize:18, fontWeight:800 }}>{t("histTitle")}</span>
           </div>
           <div style={{ position:"relative", flex:1, minHeight:0, overflow:"hidden" }}>
             <HistoryTab history={history} clearHistory={clearHistory} onReuse={handleReuse} favSet={favSet} toggleFavorite={toggleFavorite} />

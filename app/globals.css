@@ -110,22 +110,22 @@ input::placeholder { color: var(--textMuted); }
   left: 0;
   right: 0;
   top: 0;
-  bottom: 0;
+  /* 높이는 화면 크기로 직접 (--app-full, MadiApp.jsx 의 useViewportFit 참고) */
+  height: var(--app-full, 100%);
   z-index: 1;
   display: flex;
   flex-direction: column;
   font-size: 14px;
   color: var(--text);
 }
-/* 홈 화면 앱에서는 화면 맨 아래까지 꽉 채워요 (아래 빈 띠 방지) */
-@media (display-mode: standalone) {
-  @supports (height: 100lvh) {
-    html:not([data-kb="1"]) .madi-root { min-height: 100lvh; }
-  }
+/* 홈 화면 앱: 바탕도 화면 끝까지 */
+html[data-standalone="1"],
+html[data-standalone="1"] body {
+  bottom: auto;
+  height: var(--app-full, 100%);
 }
 /* 키보드가 열렸을 때만 보이는 영역 크기에 맞춰요 */
 html[data-kb="1"] .madi-root {
-  bottom: auto;
   top: var(--app-top, 0px);
   height: var(--app-h, 100%);
 }
