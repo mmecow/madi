@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { passcodeOk } from "@/lib/passcode";
 
+export const dynamic = "force-dynamic";
+
 // 환경변수 (Vercel → Settings → Environment Variables)
 //   GEMINI_API_KEY  필수
 //   APP_PASSCODE    선택. 정하면 비밀번호 잠금이 켜져요
@@ -34,7 +36,12 @@ function checkRateLimit(ip: string) {
 const json = (body: unknown, status = 200) =>
   NextResponse.json(body, { status, headers: { "Cache-Control": "no-store" } });
 
-async function callGemini(apiKey: string, model: string, prompt: string, maxTokens: number) {
+const endpoint = (model: string, stream: boolean) =>
+  `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:` +
+  (stream ? "streamGenerateContent?alt=sse" : "generateContent");
+
+// stream=true 이면 응답 본문을 읽지 않고 돌려줘요 (오류일 때만 읽음)
+async function callGemini(apiKey: string, model: string, prompt: string, maxTokens: number, stream = false) {
   const isGemini3 = model.startsWith("gemini-3");
   const generationConfig: Record<string, unknown> = {
     maxOutputTokens: maxTokens + (isGemini3 ? THINKING_HEADROOM : 0),
@@ -44,15 +51,12 @@ async function callGemini(apiKey: string, model: string, prompt: string, maxToke
   if (isGemini3) generationConfig.thinkingConfig = { thinkingLevel: "low" }; // 번역은 빠른 게 중요
 
   const send = async (cfg: Record<string, unknown>) => {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
-        body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: cfg }),
-      },
-    );
-    const data = await res.json().catch(() => null);
+    const res = await fetch(endpoint(model, stream), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-goog-api-key": apiKey },
+      body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: prompt }] }], generationConfig: cfg }),
+    });
+    const data = stream && res.ok ? null : await res.json().catch(() => null);
     return { res, data };
   };
 
@@ -63,6 +67,60 @@ async function callGemini(apiKey: string, model: string, prompt: string, maxToke
     out = await send(rest);
   }
   return out;
+}
+
+const partsText = (cand: any) =>
+  (cand?.content?.parts || [])
+    .filter((p: any) => !p.thought && typeof p.text === "string")
+    .map((p: any) => p.text)
+    .join("");
+
+// Gemini의 SSE 스트림을 한 줄씩 JSON 이벤트로 바꿔서 앱에 그대로 흘려보내요.
+//   {"d":"조각"} ... {"done":true,"truncated":false,"model":"..."}  또는  {"error":"..."}
+function relayStream(upstream: Response, model: string) {
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  return new ReadableStream({
+    async start(controller) {
+      const emit = (obj: unknown) => controller.enqueue(enc.encode(JSON.stringify(obj) + "\n"));
+      const reader = upstream.body!.getReader();
+      let buf = "";
+      let finish = "";
+      let block = "";
+      let any = false;
+      const handle = (line: string) => {
+        if (!line.startsWith("data:")) return;
+        const payload = line.slice(5).trim();
+        if (!payload || payload === "[DONE]") return;
+        let ev: any;
+        try { ev = JSON.parse(payload); } catch { return; }
+        const cand = ev?.candidates?.[0];
+        const t = partsText(cand);
+        if (t) { any = true; emit({ d: t }); }
+        if (cand?.finishReason) finish = cand.finishReason;
+        if (ev?.promptFeedback?.blockReason) block = ev.promptFeedback.blockReason;
+      };
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buf += dec.decode(value, { stream: true });
+          let i;
+          while ((i = buf.indexOf("\n")) >= 0) {
+            handle(buf.slice(0, i).replace(/\r$/, ""));
+            buf = buf.slice(i + 1);
+          }
+        }
+        if (buf) handle(buf);
+        if (!any) emit({ error: block ? `Gemini가 이 내용을 처리하지 않았어요 (${block}).` : "빈 응답이 왔어요. 다시 시도해주세요.", status: 502 });
+        else emit({ done: true, truncated: finish === "MAX_TOKENS", model });
+      } catch {
+        emit({ error: "응답을 받다가 연결이 끊겼어요. 다시 시도해주세요.", status: 503 });
+      } finally {
+        controller.close();
+      }
+    },
+  });
 }
 
 export async function POST(req: NextRequest) {
@@ -87,6 +145,7 @@ export async function POST(req: NextRequest) {
   if (!prompt.trim()) return json({ error: "번역할 내용이 없어요." }, 400);
   if (prompt.length > MAX_PROMPT_CHARS) return json({ error: "문장이 너무 길어요. 나눠서 시도해주세요." }, 413);
   const maxTokens = Math.min(Math.max(parseInt(body?.max_tokens, 10) || 1500, 100), MAX_TOKENS_CAP);
+  const stream = body?.stream === true;
 
   const preferred = process.env.GEMINI_MODEL?.trim();
   const models = preferred ? [preferred, ...DEFAULT_MODELS.filter(m => m !== preferred)] : DEFAULT_MODELS;
@@ -94,7 +153,7 @@ export async function POST(req: NextRequest) {
 
   try {
     for (const model of models) {
-      const { res, data } = await callGemini(apiKey, model, prompt, maxTokens);
+      const { res, data } = await callGemini(apiKey, model, prompt, maxTokens, stream);
 
       if (res.status === 404) { lastError = { error: `모델을 사용할 수 없어요 (${model})`, status: 502 }; continue; }
       if (res.status === 429) { lastError = { error: "오늘 무료 사용량을 다 썼거나 요청이 너무 많아요. 잠시 후 다시 시도해주세요.", status: 429 }; continue; }
@@ -105,15 +164,18 @@ export async function POST(req: NextRequest) {
         return json({ error: `Gemini 오류 (HTTP ${res.status}) ${data?.error?.message || ""}`.trim() }, res.status >= 500 ? 503 : 502);
       }
 
+      if (stream) {
+        return new Response(relayStream(res, model), {
+          headers: { "Content-Type": "application/x-ndjson; charset=utf-8", "Cache-Control": "no-store, no-transform", "X-Accel-Buffering": "no" },
+        });
+      }
+
       const cand = data?.candidates?.[0];
       if (!cand) {
         const reason = data?.promptFeedback?.blockReason;
         return json({ error: reason ? `Gemini가 이 내용을 처리하지 않았어요 (${reason}).` : "빈 응답이 왔어요. 다시 시도해주세요." }, 502);
       }
-      const text = (cand.content?.parts || [])
-        .filter((p: any) => !p.thought && typeof p.text === "string")
-        .map((p: any) => p.text)
-        .join("");
+      const text = partsText(cand);
       return json({ text, truncated: cand.finishReason === "MAX_TOKENS", model });
     }
   } catch {
