@@ -27,14 +27,18 @@ const LOCALES = { ko:"ko-KR", en:"en-US", ja:"ja-JP", zh:"zh-CN", es:"es-ES", fr
 
 // 말투: 화면 이름은 앱 언어로, 모델에게는 영어 설명으로 보내요
 const TONES = [
-  { id: "polite",    emoji: "🙇", prompt: "polite and respectful" },
-  { id: "casual",    emoji: "😊", prompt: "casual, talking to a friend" },
-  { id: "formal",    emoji: "👔", prompt: "formal" },
-  { id: "message",   emoji: "💬", prompt: "casual text message to a friend" },
-  { id: "groupchat", emoji: "👥", prompt: "casual group chat message" },
+  { id: "natural",  emoji: "🌿", prompt: "natural and neutral, the way a native speaker would normally say it in everyday situations; not stiff, not slangy" },
+  { id: "text",     emoji: "💬", prompt: "short, light text/chat message (like KakaoTalk or SMS): brief, casual, may drop words natives drop in texts; no emojis unless the input has them" },
+  { id: "polite",   emoji: "🙇", prompt: "polite and respectful, for shops, clinics, service staff and strangers" },
+  { id: "casual",   emoji: "😊", prompt: "casual and friendly, as with friends or close coworkers in conversation or chat" },
+  { id: "business", emoji: "💼", prompt: "professional business tone for work emails, meetings and formal settings; clear and courteous" },
 ];
+const DEFAULT_TONE = "natural";
+// 예전 말투 이름 → 새 말투
+const OLD_TONES = { formal: "business", message: "text", groupchat: "text" };
+const fixTone = (id) => OLD_TONES[id] || id;
 const toneLabel = (tn) => tn ? (tn.label || t(`tone_${tn.id}`)) : "";
-const tonePrompt = (tn) => tn ? (tn.prompt || tn.label) : "polite and respectful";
+const tonePrompt = (tn) => tn ? (tn.prompt || tn.label) : TONES[0].prompt;
 const autoLabel = () => t("auto");
 const langLabel = (code) => code === "auto" ? autoLabel() : (LANGUAGES.find(l => l.code === code)?.label || code);
 
@@ -912,7 +916,7 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
   const [targetLang,  setTargetLang]  = useState(() => {
     const v = loadPicks().trTo; return okLang(v) ? v : "en";
   });
-  const [tone,        setTone]        = useState(() => loadPicks().tone || "polite");
+  const [tone,        setTone]        = useState(() => loadPicks().tone2 || DEFAULT_TONE);
   const [result,      setResult]      = useState(null);
   const [error,       setError]       = useState(null);
   const [loading,     setLoading]     = useState(false);
@@ -927,8 +931,8 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
 
   const allTones = [...TONES, ...customTones];
   const curTone = allTones.find(x => x.id === tone) || TONES[0];
-  useEffect(() => { if (!allTones.some(x => x.id === tone)) setTone("polite"); }, [customTones]); // eslint-disable-line
-  useEffect(() => { savePicks({ trFrom: sourceLang, trTo: targetLang, tone }); }, [sourceLang, targetLang, tone]);
+  useEffect(() => { if (!allTones.some(x => x.id === tone)) setTone(DEFAULT_TONE); }, [customTones]); // eslint-disable-line
+  useEffect(() => { savePicks({ trFrom: sourceLang, trTo: targetLang, tone2: tone }); }, [sourceLang, targetLang, tone]);
 
   useEffect(() => autosize(textareaRef.current), [inputText]);
 
@@ -942,7 +946,8 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
     if (!pendingLoad) return;
     setInputText("");
     setTargetLang(pendingLoad.targetLang || "en");
-    setTone(allTones.some(x => x.id === pendingLoad.tone) ? pendingLoad.tone : "polite");
+    const pt = fixTone(pendingLoad.tone);
+    setTone(allTones.some(x => x.id === pt) ? pt : DEFAULT_TONE);
     setResult(pendingLoad);
     setError(null);
     setPendingLoad(null);
@@ -953,7 +958,7 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
     setLoading(true); setError(null); setResult(null); setLive("");
     scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
 
-    const prompt = buildTranslatePrompt(req, tonePrompt(allTones.find(x => x.id === req.tone)));
+    const prompt = buildTranslatePrompt(req, tonePrompt(allTones.find(x => x.id === fixTone(req.tone))));
     const T = langName(req.targetLang);
 
     // 모델이 예상 답변·단어를 입력 언어(주로 한국어)로 잘못 쓰면 한 번 더 요청
@@ -1007,7 +1012,7 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
   const handleShorten = async () => {
     if (!result?.translation || shortenLoad) return;
     setShortenLoad(true);
-    const tp = tonePrompt(allTones.find(x => x.id === result.tone));
+    const tp = tonePrompt(allTones.find(x => x.id === fixTone(result.tone)));
     const pron = langName(result.detectedLangCode || (result.sourceLang !== "auto" ? result.sourceLang : getUiLang()));
     const prompt = `Make this ${langName(result.targetLang)} text shorter and more concise while keeping the meaning and tone ("${tp}").
 Text: ${JSON.stringify(result.translation)}
@@ -1034,7 +1039,7 @@ Respond with ONLY JSON: {"translation":"<shorter ${langName(result.targetLang)} 
   };
   const removeCustomTone = (id) => {
     setCustomTones(prev => prev.filter(x => x.id !== id));
-    if (tone === id) setTone("polite");
+    if (tone === id) setTone(DEFAULT_TONE);
   };
 
   // 자동감지일 때는 방금 감지된 언어로 바꿔요

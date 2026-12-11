@@ -4,7 +4,7 @@ export const UI_LANGS = ["ko", "en", "ja", "zh", "es", "fr", "de", "th", "vi"];
 const STR = {
   ko: {
     auto: "자동감지",
-    tone_polite: "공손하게", tone_casual: "친구에게", tone_formal: "격식체", tone_message: "친구메세지", tone_groupchat: "그룹채팅",
+    tone_natural: "자연스럽게", tone_text: "짧게 문자로", tone_polite: "공손하게", tone_casual: "편하게", tone_business: "비즈니스",
     examples: ["이거 얼마예요?", "화장실이 어디예요?", "추천 메뉴 있어요?", "천천히 말해 주실래요?"],
     scriptExamples: ["카페에서 주문하기", "호텔 체크인", "길 물어보기", "병원 접수하기"],
     err_passcode: "비밀번호가 필요해요.",
@@ -66,7 +66,7 @@ const STR = {
   },
   en: {
     auto: "Auto-detect",
-    tone_polite: "Polite", tone_casual: "To a friend", tone_formal: "Formal", tone_message: "Text message", tone_groupchat: "Group chat",
+    tone_natural: "Natural", tone_text: "Short text", tone_polite: "Polite", tone_casual: "Casual", tone_business: "Business",
     examples: ["How much is this?", "Where is the restroom?", "What do you recommend?", "Could you speak slowly?"],
     scriptExamples: ["Ordering at a café", "Hotel check-in", "Asking for directions", "At the doctor's"],
     err_passcode: "Passcode required.",
@@ -128,7 +128,7 @@ const STR = {
   },
   ja: {
     auto: "自動検出",
-    tone_polite: "丁寧に", tone_casual: "友だちに", tone_formal: "かしこまって", tone_message: "メッセージ", tone_groupchat: "グループチャット",
+    tone_natural: "自然に", tone_text: "短くメッセージで", tone_polite: "丁寧に", tone_casual: "気軽に", tone_business: "ビジネス",
     examples: ["これはいくらですか？", "トイレはどこですか？", "おすすめは何ですか？", "ゆっくり話してもらえますか？"],
     scriptExamples: ["カフェで注文する", "ホテルのチェックイン", "道を尋ねる", "病院の受付"],
     err_passcode: "パスコードが必要です。",
@@ -190,7 +190,7 @@ const STR = {
   },
   zh: {
     auto: "自动检测",
-    tone_polite: "礼貌", tone_casual: "对朋友", tone_formal: "正式", tone_message: "短信", tone_groupchat: "群聊",
+    tone_natural: "自然", tone_text: "简短消息", tone_polite: "礼貌", tone_casual: "随意", tone_business: "商务",
     examples: ["这个多少钱？", "洗手间在哪里？", "有什么推荐的吗？", "可以说慢一点吗？"],
     scriptExamples: ["在咖啡店点餐", "酒店入住", "问路", "医院挂号"],
     err_passcode: "需要密码。",
@@ -252,7 +252,7 @@ const STR = {
   },
   es: {
     auto: "Detectar",
-    tone_polite: "Cortés", tone_casual: "A un amigo", tone_formal: "Formal", tone_message: "Mensaje", tone_groupchat: "Chat grupal",
+    tone_natural: "Natural", tone_text: "Mensaje corto", tone_polite: "Cortés", tone_casual: "Informal", tone_business: "Negocios",
     examples: ["¿Cuánto cuesta esto?", "¿Dónde está el baño?", "¿Qué me recomienda?", "¿Puede hablar más despacio?"],
     scriptExamples: ["Pedir en una cafetería", "Registro en el hotel", "Preguntar una dirección", "En el médico"],
     err_passcode: "Se necesita la contraseña.",
@@ -314,7 +314,7 @@ const STR = {
   },
   fr: {
     auto: "Détecter",
-    tone_polite: "Poli", tone_casual: "À un ami", tone_formal: "Formel", tone_message: "SMS", tone_groupchat: "Discussion de groupe",
+    tone_natural: "Naturel", tone_text: "SMS court", tone_polite: "Poli", tone_casual: "Décontracté", tone_business: "Professionnel",
     examples: ["Combien ça coûte ?", "Où sont les toilettes ?", "Que me conseillez-vous ?", "Pouvez-vous parler plus lentement ?"],
     scriptExamples: ["Commander au café", "Arrivée à l'hôtel", "Demander son chemin", "Chez le médecin"],
     err_passcode: "Code d'accès requis.",
@@ -376,7 +376,7 @@ const STR = {
   },
   de: {
     auto: "Erkennen",
-    tone_polite: "Höflich", tone_casual: "An Freunde", tone_formal: "Förmlich", tone_message: "Nachricht", tone_groupchat: "Gruppenchat",
+    tone_natural: "Natürlich", tone_text: "Kurze Nachricht", tone_polite: "Höflich", tone_casual: "Locker", tone_business: "Geschäftlich",
     examples: ["Was kostet das?", "Wo ist die Toilette?", "Was empfehlen Sie?", "Können Sie langsamer sprechen?"],
     scriptExamples: ["Im Café bestellen", "Hotel-Check-in", "Nach dem Weg fragen", "Beim Arzt"],
     err_passcode: "Passcode erforderlich.",
@@ -438,7 +438,7 @@ const STR = {
   },
   th: {
     auto: "ตรวจจับอัตโนมัติ",
-    tone_polite: "สุภาพ", tone_casual: "กับเพื่อน", tone_formal: "ทางการ", tone_message: "ข้อความ", tone_groupchat: "แชทกลุ่ม",
+    tone_natural: "เป็นธรรมชาติ", tone_text: "ข้อความสั้น", tone_polite: "สุภาพ", tone_casual: "สบายๆ", tone_business: "ธุรกิจ",
     examples: ["อันนี้ราคาเท่าไหร่?", "ห้องน้ำอยู่ที่ไหน?", "มีเมนูแนะนำไหม?", "พูดช้าๆ ได้ไหม?"],
     scriptExamples: ["สั่งกาแฟที่คาเฟ่", "เช็กอินโรงแรม", "ถามทาง", "ลงทะเบียนที่โรงพยาบาล"],
     err_passcode: "ต้องใส่รหัสผ่าน",
@@ -500,7 +500,7 @@ const STR = {
   },
   vi: {
     auto: "Tự nhận diện",
-    tone_polite: "Lịch sự", tone_casual: "Với bạn bè", tone_formal: "Trang trọng", tone_message: "Tin nhắn", tone_groupchat: "Chat nhóm",
+    tone_natural: "Tự nhiên", tone_text: "Tin nhắn ngắn", tone_polite: "Lịch sự", tone_casual: "Thân mật", tone_business: "Công việc",
     examples: ["Cái này bao nhiêu tiền?", "Nhà vệ sinh ở đâu?", "Có món nào ngon không?", "Bạn nói chậm lại được không?"],
     scriptExamples: ["Gọi món ở quán cà phê", "Nhận phòng khách sạn", "Hỏi đường", "Đăng ký khám bệnh"],
     err_passcode: "Cần mật mã.",
