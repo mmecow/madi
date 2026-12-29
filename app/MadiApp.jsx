@@ -601,25 +601,32 @@ const isTouch = () => typeof window !== "undefined" && !!window.matchMedia?.("(p
 function dismissKeyboard(el) { if (isTouch()) el?.blur(); }
 
 // 엔터로 보내기: 엔터 = 번역, Shift+엔터 = 줄바꿈 (설정에서 끄면 ⌘/Ctrl+엔터만)
-// 한글 조합 중 엔터는 키 이벤트로 처리하지 않고, 아래 onChange 쪽에서 줄바꿈이 들어오면 잡아요.
+// 휴대폰 키보드(특히 한글 조합 중)는 엔터가 키 이벤트로 오지 않고 줄바꿈 입력으로만 들어와요.
+// 그래서 입력이 바뀔 때 "새로 들어온 글자에 줄바꿈이 있는지"를 직접 비교해서 바로 보내요.
 function useSubmitKeys(enterSend, submit) {
   const shiftRef = useRef(false);
   const onKeyDown = (e) => {
     shiftRef.current = e.shiftKey;
     if (e.key !== "Enter") return;
-    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return; // 조합 중이면 아래 handleChange가 처리
     if (e.metaKey || e.ctrlKey || (enterSend && !e.shiftKey)) { e.preventDefault(); submit(); }
   };
   const onKeyUp = (e) => { shiftRef.current = e.shiftKey; };
-  // 휴대폰 키보드(특히 한글 조합 중)의 엔터는 줄바꿈 입력으로 들어와요 → 그걸 보내기로 바꿔요
-  const handleChange = (e, setValue) => {
+  const handleChange = (e, setValue, prev = "") => {
     const v = e.target.value;
-    if (enterSend && !shiftRef.current && e.nativeEvent?.inputType === "insertLineBreak") {
-      const pos = e.target.selectionStart || v.length;
-      const cleaned = (v.slice(0, Math.max(0, pos - 1)) + v.slice(pos)).replace(/\n$/, "");
-      setValue(cleaned);
-      submit(cleaned);
-      return;
+    const type = e.nativeEvent?.inputType || "";
+    const pasted = type === "insertFromPaste" || type === "insertFromDrop";
+    if (enterSend && !shiftRef.current && !pasted && v.length > prev.length) {
+      // 이전 값과 비교해서 새로 들어온 부분만 찾기
+      let a = 0; while (a < prev.length && prev[a] === v[a]) a++;
+      let b = 0; while (b < prev.length - a && prev[prev.length - 1 - b] === v[v.length - 1 - b]) b++;
+      const added = v.slice(a, v.length - b);
+      if (/[\r\n]/.test(added)) {
+        const cleaned = (v.slice(0, a) + added.replace(/[\r\n]+/g, "") + v.slice(v.length - b)).replace(/[\r\n]+$/, "");
+        setValue(cleaned);
+        if (cleaned.trim()) submit(cleaned);
+        return;
+      }
     }
     setValue(v);
   };
@@ -627,7 +634,7 @@ function useSubmitKeys(enterSend, submit) {
 }
 
 // ─── TRANSLATE RESULT VIEW (번역 탭 & 기록 상세 공용) ─────────────
-function ResultView({ r, actions }) {
+function ResultView({ r, actions, onFlipType }) {
   const lang = r.targetLang;
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
@@ -640,6 +647,18 @@ function ResultView({ r, actions }) {
         </div>
         <div style={{ fontSize:22, fontWeight:700, lineHeight:1.4, wordBreak:"break-word", letterSpacing:"-0.3px" }}>{r.translation}</div>
         {r.romanization && !same(r.romanization, r.translation) && <div style={{ fontSize:13, color:C.textSub, marginTop:6, lineHeight:1.45 }}>{r.romanization}</div>}
+        {r.sentenceType && (
+          <div style={{ display:"flex", alignItems:"center", flexWrap:"wrap", gap:6, marginTop:10 }}>
+            <span style={{ fontSize:12, color: r.typeSure ? C.textMuted : C.accentInk, fontWeight: r.typeSure ? 500 : 700 }}>
+              {r.sentenceType === "question" ? t("typeQ") : t("typeS")}{!r.typeSure && ` · ${t("typeUnsure")}`}
+            </span>
+            {onFlipType && (
+              <button onClick={onFlipType} style={{ fontSize:12, fontWeight:700, color:C.accentInk, background: r.typeSure ? "transparent" : C.accentSoft, border:`1px solid ${C.border}`, borderRadius:999, padding:"4px 10px", cursor:"pointer" }}>
+                {r.sentenceType === "question" ? t("toS") : t("toQ")}
+              </button>
+            )}
+          </div>
+        )}
         <div style={{ display:"flex", alignItems:"center", gap:2, marginTop:12 }}>
           <PlayBtn text={r.translation} lang={lang} big />
           <div style={{ flex:1 }} />
@@ -733,7 +752,17 @@ ${srcLine}
 Target language: ${T} (${req.targetLang}). Tone/situation: "${toneLabel}".
 Input: ${JSON.stringify(req.inputText)}
 
+Step 1, before translating: decide whether the input is a QUESTION (asks for information or a yes/no answer, including polite asks like "~해 주실래요?") or a STATEMENT (tells, describes, answers, or gives a request/command).
+Many languages, Korean especially, mark questions only by intonation, so a sentence with no "?" can still be a question. Korean endings such as -요, -어/아, -지, -네, -는데, -고 can be either.
+- A trailing "?" means question. A trailing "." or "!" means statement.
+- Question words (뭐/무엇, 어디, 언제, 왜, 누구, 얼마, 몇, 어떻게, 무슨, 어느, 혹시), and endings like -까, -니, -냐, -나요, -ㄹ래(요), -ㄹ까요, -는지 point to a question.
+- Otherwise judge from what the words most likely mean when someone says them in the given situation.
+${req.sentenceType === "question" ? "The user has told you this input IS A QUESTION. Translate it as a question." : req.sentenceType === "statement" ? "The user has told you this input IS A STATEMENT, not a question. Translate it as a statement." : ""}
+The translation must keep that type: a question stays a question (with the target language's question mark), a statement stays a statement.
+
 Return ONLY one JSON object (no markdown) with these keys, in this order:
+- "sentence_type": "question" or "statement".
+- "type_sure": true if the type is clear, false if the input could reasonably be read either way.
 - "translation": the input translated into ${T}, in the given tone.
 - "pronunciation": how to read "translation", written in the INPUT language's script (e.g. Hangul for Korean input).
 - "replies": exactly 3 natural things the other person might say back after hearing "translation". The other person speaks ${T}, so each "text" MUST be ${T}. Each item: {"text": reply in ${T}, "pronunciation": in the input language's script, "meaning": what the reply means, written in the INPUT language}.
@@ -742,11 +771,15 @@ Return ONLY one JSON object (no markdown) with these keys, in this order:
 "text" and "word" are ${T}. "meaning" is never the same as "text"; it is the input-language explanation.
 
 Example for Korean input "이거 얼마예요?" with target English (shortened to 1 reply and 1 word):
-{"translation":"How much is this?","pronunciation":"하우 머치 이즈 디스?","replies":[{"text":"It's five dollars.","pronunciation":"잇츠 파이브 달러즈.","meaning":"5달러예요."}],"vocabulary":[{"word":"How much","pronunciation":"하우 머치","meaning":"얼마"}],"detected_lang":"${langDisplayName("ko")}","detected_code":"ko"}`;
+{"sentence_type":"question","type_sure":true,"translation":"How much is this?","pronunciation":"하우 머치 이즈 디스?","replies":[{"text":"It's five dollars.","pronunciation":"잇츠 파이브 달러즈.","meaning":"5달러예요."}],"vocabulary":[{"word":"How much","pronunciation":"하우 머치","meaning":"얼마"}],"detected_lang":"${langDisplayName("ko")}","detected_code":"ko"}`;
 }
 
 function mapTranslation(p) {
+  const st = pick(p, "sentence_type", "st").toLowerCase();
+  const sure = p?.type_sure;
   return {
+    sentenceType: st.startsWith("q") ? "question" : st.startsWith("s") ? "statement" : "",
+    typeSure: !(sure === false || sure === "false"),
     detectedLang: pick(p, "detected_lang", "dl"), detectedLangCode: pick(p, "detected_code", "dlc"),
     translation: pick(p, "translation", "t"), romanization: pick(p, "pronunciation", "r"),
     replies: (p?.replies || p?.rp || []).map(x => ({ text: pick(x, "text", "t"), romanization: pick(x, "pronunciation", "r"), meaning: pick(x, "meaning", "m") })).filter(x => x.text),
@@ -888,7 +921,7 @@ function Composer({ textareaRef, value, setValue, keys, placeholder, enterSend, 
   return (
     <div className="madi-composer" style={{ background:C.inset, borderRadius:24, border:`1px solid ${C.border}`, padding:"4px 6px 6px" }}>
       <textarea
-        ref={textareaRef} value={value} onChange={e => keys.handleChange(e, setValue)}
+        ref={textareaRef} value={value} onChange={e => keys.handleChange(e, setValue, value)}
         placeholder={placeholder} rows={1} enterKeyHint={enterSend ? "send" : "enter"}
         style={{ ...textareaStyle, width:"100%", display:"block", padding:"9px 8px 6px", boxSizing:"border-box" }}
         onKeyDown={keys.onKeyDown} onKeyUp={keys.onKeyUp} onFocus={e => autosize(e.target)}
@@ -991,15 +1024,16 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
         if (m2?.translation && !wrongLang(m2)) m = m2;
       }
       if (!m.translation) throw new Error(t("err_empty"));
-      const ts = Date.now();
+      const ts = req.replaceTs || Date.now();
       const mapped = {
         ...m,
+        ...(req.sentenceType ? { sentenceType: req.sentenceType, typeSure: true, forcedType: req.sentenceType } : {}),
         inputText: req.inputText, targetLang: req.targetLang, sourceLang: req.sourceLang, tone: req.tone,
         timestamp: ts,
         dateStr: new Date(ts).toLocaleString(getUiLang(), { month:"short", day:"numeric", hour:"2-digit", minute:"2-digit" }),
       };
       setResult(mapped);
-      addToHistory(mapped);
+      if (req.replaceTs) updateHistoryItem(mapped); else addToHistory(mapped);
       requestAnimationFrame(() => {
         scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
         resultRef.current?.focus({ preventScroll: true });
@@ -1020,6 +1054,13 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
     runTranslate({ inputText: text, sourceLang, targetLang, tone });
   };
   const keys = useSubmitKeys(enterSend, handleTranslate);
+
+  // 질문 ↔ 평서문 바꿔서 다시 번역 (같은 기록을 고쳐요)
+  const flipType = () => {
+    if (!result || loading) return;
+    const to = result.sentenceType === "question" ? "statement" : "question";
+    runTranslate({ inputText: result.inputText, sourceLang: result.sourceLang, targetLang: result.targetLang, tone: result.tone, sentenceType: to, replaceTs: result.timestamp });
+  };
 
   const handleShorten = async () => {
     if (!result?.translation || shortenLoad) return;
@@ -1105,6 +1146,7 @@ Respond with ONLY JSON: {"translation":"<shorter ${langName(result.targetLang)} 
           <div ref={resultRef} tabIndex={-1} aria-live="polite" style={{ outline:"none" }}>
           <ResultView
             r={result}
+            onFlipType={flipType}
             actions={<>
               <button onClick={handleShorten} disabled={shortenLoad} title={t("shorten")} aria-label={t("shorten")} style={{ ...iconBtnStyle, color: C.textMuted }}>
                 {shortenLoad ? <Spinner size={13} color={C.textMuted}/> : <Minimize2 size={18} strokeWidth={1.7} />}
