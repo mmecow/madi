@@ -418,6 +418,20 @@ const SILENT_WAV = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAI
 const ttsCache = new Map();
 let audioEl = null;
 let ttsPausedUntil = 0;
+// Gemini 대신 기기 목소리로 읽었을 때 알려줘요 (5분에 한 번만)
+let lastFallbackNote = 0;
+function noteFallback(reason) {
+  if (Date.now() - lastFallbackNote < 5 * 60 * 1000) return;
+  lastFallbackNote = Date.now();
+  try { window.dispatchEvent(new window.CustomEvent("madi:tts-fallback", { detail: reason })); } catch (e) {}
+}
+function useTtsFallbackNotice(setNotice) {
+  useEffect(() => {
+    const on = (e) => setNotice(e.detail === "quota" ? t("ttsFallbackQuota") : t("ttsFallback"));
+    window.addEventListener("madi:tts-fallback", on);
+    return () => window.removeEventListener("madi:tts-fallback", on);
+  }, [setNotice]);
+}
 const getAudio = () => { if (!audioEl) audioEl = new Audio(); return audioEl; };
 
 function speak(text, lang, onState) {
@@ -429,6 +443,7 @@ function speak(text, lang, onState) {
   try { audioEl?.pause(); } catch (e) {}
 
   if (prefs.voice !== "gemini" || Date.now() < ttsPausedUntil) {
+    if (prefs.voice === "gemini") noteFallback("quota");
     onState?.("playing");
     speakDevice(text, lang, done);
     return;
@@ -468,6 +483,7 @@ function speak(text, lang, onState) {
       onState?.("playing");
     } catch (e) {
       if (id !== speakSeq) return;
+      noteFallback(String(e?.message || "").includes("429") ? "quota" : "error");
       onState?.("playing");
       speakDevice(text, lang, done);
     }
@@ -969,6 +985,7 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
   const [shortenLoad, setShortenLoad] = useState(false);
   const [sheet,       setSheet]       = useState(null); // "from" | "to" | "tone"
   const [notice,      setNotice]      = useState("");
+  useTtsFallbackNotice(setNotice);
   const textareaRef  = useRef(null);
   const scrollRef    = useRef(null);
   const lastReqRef   = useRef(null);
@@ -1221,6 +1238,7 @@ function ScriptTab({ enterSend }) {
   const [moreError,   setMoreError]   = useState(null);
   const [sheet,       setSheet]       = useState(null);
   const [notice,      setNotice]      = useState("");
+  useTtsFallbackNotice(setNotice);
   const bottomRef = useRef(null);
   const textareaRef = useRef(null);
   const scScrollRef = useRef(null);
