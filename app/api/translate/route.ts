@@ -9,8 +9,8 @@ export const dynamic = "force-dynamic";
 //   GEMINI_MODEL    선택. 아래 기본 모델 대신 먼저 쓸 모델 이름 (예: gemini-3.5-flash)
 
 // 앞에서부터 시도하고, 모델이 없어졌거나(404) 그 모델의 무료 한도를 다 쓰면(429) 다음 모델로 넘어가요.
-// 모두 Gemini API 무료 티어가 있는 모델이에요 (2026년 12월 가격 페이지 기준).
-const DEFAULT_MODELS = ["gemini-2.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash"];
+// 모두 Gemini API 무료 티어가 있는 모델이에요 (2027년 1월 가격 페이지 기준).
+const DEFAULT_MODELS = ["gemini-2.5-flash-lite", "gemini-3.1-flash-lite", "gemini-3.5-flash-lite"];
 
 const MAX_PROMPT_CHARS = 12000;
 const MAX_TOKENS_CAP = 4000;

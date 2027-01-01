@@ -296,28 +296,29 @@ function parseJSON(text) {
 }
 
 // JSON 요청 + 파싱 실패/잘림 시 토큰을 늘려 1회 재시도
-async function askJSON(prompt, max_tokens = 1500) {
+async function askJSON(prompt, max_tokens = 1500, attempts = 2) {
   let tokens = max_tokens;
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < attempts; attempt++) {
     const { text, truncated } = await callAPI(prompt, tokens);
     try { return parseJSON(text); }
     catch (e) {
-      if (attempt === 1) throw new Error(truncated ? t("err_truncated") : t("err_parse"));
+      if (attempt === attempts - 1) throw new Error(truncated ? t("err_truncated") : t("err_parse"));
       if (truncated) tokens = Math.min(tokens * 2, 4000);
     }
   }
 }
 
-// 스트리밍으로 받고, 실패하면 일반 요청으로 다시
+// 스트리밍으로 받고, 실패하면 일반 요청으로 딱 한 번만 다시 (요청은 최대 2번)
 async function askJSONStream(prompt, max_tokens, onText) {
+  let tokens = max_tokens;
   try {
     const { text, truncated } = await streamAPI(prompt, max_tokens, onText);
     try { return parseJSON(text); }
-    catch (e) { return await askJSON(prompt, truncated ? Math.min(max_tokens * 2, 4000) : max_tokens); }
+    catch (e) { if (truncated) tokens = Math.min(max_tokens * 2, 4000); }
   } catch (e) {
     if ([401, 413, 429].includes(e.status)) throw e;
-    return askJSON(prompt, max_tokens);
   }
+  return askJSON(prompt, tokens, 1);
 }
 
 // 스트리밍 중인 미완성 JSON에서 한 필드의 값만 미리 꺼내기
@@ -683,7 +684,7 @@ function useSubmitKeys(enterSend, submit) {
 }
 
 // ─── TRANSLATE RESULT VIEW (번역 탭 & 기록 상세 공용) ─────────────
-function ResultView({ r, actions, onFlipType }) {
+function ResultView({ r, actions, onFlipType, onFresh }) {
   const lang = r.targetLang;
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:10 }}>
@@ -696,6 +697,14 @@ function ResultView({ r, actions, onFlipType }) {
         </div>
         <div style={{ fontSize:22, fontWeight:700, lineHeight:1.4, wordBreak:"break-word", letterSpacing:"-0.3px" }}>{r.translation}</div>
         {r.romanization && !same(r.romanization, r.translation) && <div style={{ fontSize:13, color:C.textSub, marginTop:6, lineHeight:1.45 }}>{r.romanization}</div>}
+        {r.fromHistory && onFresh && (
+          <div style={{ display:"flex", alignItems:"center", flexWrap:"wrap", gap:6, marginTop:10 }}>
+            <span style={{ fontSize:12, color:C.textMuted }}>{t("fromHistory")}</span>
+            <button onClick={onFresh} style={{ fontSize:12, fontWeight:700, color:C.accentInk, background:"transparent", border:`1px solid ${C.border}`, borderRadius:999, padding:"4px 10px", cursor:"pointer", display:"inline-flex", alignItems:"center", gap:4 }}>
+              <RotateCw size={11} /> {t("freshTranslate")}
+            </button>
+          </div>
+        )}
         {r.sentenceType && (
           <div style={{ display:"flex", alignItems:"center", flexWrap:"wrap", gap:6, marginTop:10 }}>
             <span style={{ fontSize:12, color: r.typeSure ? C.textMuted : C.accentInk, fontWeight: r.typeSure ? 500 : 700 }}>
@@ -1004,7 +1013,7 @@ function savePicks(patch) {
 }
 const okLang = (c, allowAuto) => (allowAuto && c === "auto") || TARGET_LANGS.some(l => l.code === c);
 
-function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPendingLoad, customTones, setCustomTones, favSet, toggleFavorite, enterSend }) {
+function TranslateTab({ history, addToHistory, updateHistoryItem, pendingLoad, setPendingLoad, customTones, setCustomTones, favSet, toggleFavorite, enterSend }) {
   const [inputText,   setInputText]   = useState("");
   const [sourceLang,  setSourceLang]  = useState(() => { const v = loadPicks().trFrom; return okLang(v, true) ? v : "auto"; });
   const [targetLang,  setTargetLang]  = useState(() => {
@@ -1048,8 +1057,25 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
     setPendingLoad(null);
   }, [pendingLoad]); // eslint-disable-line
 
+  const historyRef = useRef(history);
+  historyRef.current = history;
+
   const runTranslate = async (req) => {
     lastReqRef.current = req;
+    // 같은 문장·언어·말투로 번역한 적이 있으면 기록에 있는 결과를 바로 보여줘요 (요청 0번)
+    if (!req.fresh && !req.replaceTs) {
+      const norm = (x) => (x || "").trim().replace(/\s+/g, " ");
+      const hit = (historyRef.current || []).find(h => h.translation && norm(h.inputText) === norm(req.inputText)
+        && h.targetLang === req.targetLang && (h.sourceLang || "auto") === (req.sourceLang || "auto") && fixTone(h.tone) === fixTone(req.tone));
+      if (hit) {
+        setError(null); setLive(""); setResult({ ...hit, fromHistory: true });
+        setTimeout(() => {
+          scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+          resultRef.current?.focus({ preventScroll: true });
+        }, 0);
+        return;
+      }
+    }
     setLoading(true); setError(null); setResult(null); setLive("");
     scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
 
@@ -1068,10 +1094,35 @@ function TranslateTab({ addToHistory, updateHistoryItem, pendingLoad, setPending
         if (part) setLive(part);
       }));
       if (wrongLang(m)) {
-        const retry = `IMPORTANT: your previous answer wrote Korean in "translation", "replies[].text" or "vocabulary[].word". Those fields must be ${T} only.\n\n` + prompt;
-        const p2 = await askJSON(retry, 1500).catch(() => null);
-        const m2 = p2 && mapTranslation(p2);
-        if (m2?.translation && !wrongLang(m2)) m = m2;
+        // 한글이 섞인 부분만 작게 다시 요청해요 (전체를 다시 번역하지 않아요)
+        const bad = {};
+        if (hasHangul(m.translation)) bad.translation = m.translation;
+        const badR = m.replies.map((x, i) => hasHangul(x.text) ? i : -1).filter(i => i >= 0);
+        const badV = m.vocabulary.map((x, i) => hasHangul(x.word) ? i : -1).filter(i => i >= 0);
+        if (badR.length) bad.replies = badR.map(i => ({ i, text: m.replies[i].text, meaning: m.replies[i].meaning }));
+        if (badV.length) bad.vocabulary = badV.map(i => ({ i, word: m.vocabulary[i].word, meaning: m.vocabulary[i].meaning }));
+        const fixPrompt = `These items must be written in ${T}, but they contain Korean. Rewrite each one in natural ${T} with the same meaning${bad.translation ? ` ("translation" is a translation of ${JSON.stringify(req.inputText)})` : ""}.
+Items: ${JSON.stringify(bad)}
+"pronunciation" = how to read the new ${T} text, written in the script of the input language.
+Return ONLY JSON with the same keys and "i" values: {"translation":"","pronunciation":"","replies":[{"i":0,"text":"","pronunciation":""}],"vocabulary":[{"i":0,"word":"","pronunciation":""}]} (leave out keys that were not given).`;
+        const f = await askJSON(fixPrompt, 600, 1).catch(() => null);
+        if (f) {
+          const fixed = { ...m, replies: [...m.replies], vocabulary: [...m.vocabulary] };
+          const ft = pick(f, "translation");
+          if (bad.translation && ft && !hasHangul(ft)) { fixed.translation = ft; fixed.romanization = pick(f, "pronunciation") || fixed.romanization; }
+          for (const x of (Array.isArray(f.replies) ? f.replies : [])) {
+            const i = Number(x?.i), tx = pick(x, "text");
+            if (badR.includes(i) && tx && !hasHangul(tx)) fixed.replies[i] = { ...fixed.replies[i], text: tx, romanization: pick(x, "pronunciation") || fixed.replies[i].romanization };
+          }
+          for (const x of (Array.isArray(f.vocabulary) ? f.vocabulary : [])) {
+            const i = Number(x?.i), w = pick(x, "word");
+            if (badV.includes(i) && w && !hasHangul(w)) fixed.vocabulary[i] = { ...fixed.vocabulary[i], word: w, romanization: pick(x, "pronunciation") || fixed.vocabulary[i].romanization };
+          }
+          // 그래도 한글이 남은 답변·단어는 빼요
+          fixed.replies = fixed.replies.filter(x => !hasHangul(x.text));
+          fixed.vocabulary = fixed.vocabulary.filter(x => !hasHangul(x.word));
+          if (!hasHangul(fixed.translation)) m = fixed;
+        }
       }
       if (!m.translation) throw new Error(t("err_empty"));
       const ts = req.replaceTs || Date.now();
@@ -1197,6 +1248,7 @@ Respond with ONLY JSON: {"translation":"<shorter ${langName(result.targetLang)} 
           <ResultView
             r={result}
             onFlipType={flipType}
+            onFresh={() => runTranslate({ inputText: result.inputText, sourceLang: result.sourceLang || "auto", targetLang: result.targetLang, tone: result.tone, fresh: true, replaceTs: result.timestamp })}
             actions={<>
               <button onClick={handleShorten} disabled={shortenLoad} title={t("shorten")} aria-label={t("shorten")} style={{ ...iconBtnStyle, color: C.textMuted }}>
                 {shortenLoad ? <Spinner size={13} color={C.textMuted}/> : <Minimize2 size={18} strokeWidth={1.7} />}
@@ -1819,7 +1871,8 @@ export default function MadiApp() {
     setHistory(h => trimHistory([item, ...h], favRef.current));
   }, []);
   const updateHistoryItem = useCallback((item) => {
-    setHistory(h => h.map(x => x.timestamp === item.timestamp ? item : x));
+    const { fromHistory, ...clean } = item; // 화면용 표시는 기록에 저장하지 않아요
+    setHistory(h => h.map(x => x.timestamp === clean.timestamp ? clean : x));
   }, []);
   const clearHistory = useCallback(() => {
     setHistory(h => h.filter(x => favRef.current.has(x.timestamp)));
@@ -1868,6 +1921,7 @@ export default function MadiApp() {
         {/* display:none 으로 탭 전환 시 상태 유지 */}
         <div style={{ flex:1, minHeight:0, overflow:"hidden", display: tab === "translate" ? "flex" : "none", flexDirection:"column" }}>
           <TranslateTab
+            history={history}
             addToHistory={addToHistory} updateHistoryItem={updateHistoryItem}
             pendingLoad={pendingLoad} setPendingLoad={setPendingLoad}
             customTones={customTones} setCustomTones={setCustomTones}
