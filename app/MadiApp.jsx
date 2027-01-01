@@ -434,6 +434,34 @@ function useTtsFallbackNotice(setNotice) {
 }
 const getAudio = () => { if (!audioEl) audioEl = new Audio(); return audioEl; };
 
+// 한 번 받은 음성은 폰에 저장해 둬요 (앱을 껐다 켜도 남아요). 같은 문장·언어·목소리면 API를 다시 부르지 않아요.
+const TTS_STORE = "madi-tts-v1";
+const TTS_STORE_MAX = 150; // 문장 150개 정도 (대략 20MB 이하)
+async function ttsStoreKey(key) {
+  try {
+    const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(key));
+    return "/__madi_tts/" + [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+  } catch (e) { return null; }
+}
+async function ttsStoreGet(key) {
+  try {
+    if (typeof caches === "undefined") return null;
+    const k = await ttsStoreKey(key); if (!k) return null;
+    const res = await (await caches.open(TTS_STORE)).match(k);
+    return res ? await res.blob() : null;
+  } catch (e) { return null; }
+}
+async function ttsStorePut(key, blob) {
+  try {
+    if (typeof caches === "undefined") return;
+    const k = await ttsStoreKey(key); if (!k) return;
+    const c = await caches.open(TTS_STORE);
+    await c.put(k, new Response(blob, { headers: { "Content-Type": blob.type || "audio/wav" } }));
+    const keys = await c.keys();
+    for (let i = 0; i < keys.length - TTS_STORE_MAX; i++) await c.delete(keys[i]); // 오래된 것부터 지워요
+  } catch (e) {}
+}
+
 function speak(text, lang, onState) {
   if (!text || typeof window === "undefined") return;
   const id = ++speakSeq;
@@ -442,8 +470,7 @@ function speak(text, lang, onState) {
   const done = () => { if (id === speakSeq) onState?.("idle"); };
   try { audioEl?.pause(); } catch (e) {}
 
-  if (prefs.voice !== "gemini" || Date.now() < ttsPausedUntil) {
-    if (prefs.voice === "gemini") noteFallback("quota");
+  if (prefs.voice !== "gemini") {
     onState?.("playing");
     speakDevice(text, lang, done);
     return;
@@ -461,13 +488,19 @@ function speak(text, lang, onState) {
     try {
       let url = ttsCache.get(key);
       if (!url) {
-        const res = await fetch("/api/tts", { method: "POST", headers: authHeaders(), body: JSON.stringify({ text, lang, voice: voiceId }) });
-        if (res.status === 429) ttsPausedUntil = Date.now() + 15 * 60 * 1000;
-        if (res.status === 401) window.dispatchEvent(new Event("madi:passcode-required"));
-        if (!res.ok) throw new Error(`tts ${res.status}`);
-        url = URL.createObjectURL(await res.blob());
+        let blob = await ttsStoreGet(key); // 폰에 저장된 음성이 있으면 그대로
+        if (!blob) {
+          if (Date.now() < ttsPausedUntil) throw new Error("tts 429"); // 한도 초과 중엔 저장된 것만 Gemini로
+          const res = await fetch("/api/tts", { method: "POST", headers: authHeaders(), body: JSON.stringify({ text, lang, voice: voiceId }) });
+          if (res.status === 429) ttsPausedUntil = Date.now() + 15 * 60 * 1000;
+          if (res.status === 401) window.dispatchEvent(new Event("madi:passcode-required"));
+          if (!res.ok) throw new Error(`tts ${res.status}`);
+          blob = await res.blob();
+          ttsStorePut(key, blob);
+        }
+        url = URL.createObjectURL(blob);
         ttsCache.set(key, url);
-        if (ttsCache.size > 40) {
+        if (ttsCache.size > 60) {
           const [oldKey, oldUrl] = ttsCache.entries().next().value;
           URL.revokeObjectURL(oldUrl); ttsCache.delete(oldKey);
         }
